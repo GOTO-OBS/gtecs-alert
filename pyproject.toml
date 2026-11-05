@@ -93,5 +93,5 @@ ignore = []
 
 ### Ruff formatter
 [tool.ruff.format]
-quote-style = "single"
+quote-style = "double"
 indent-style = "space"

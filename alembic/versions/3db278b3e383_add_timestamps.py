@@ -11,7 +11,6 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic_utils.pg_function import PGFunction
 from alembic_utils.pg_trigger import PGTrigger
-from sqlalchemy import text as sql_text
 
 from alembic import op
 
@@ -40,7 +39,10 @@ def upgrade() -> None:
     alert_update_ts = PGFunction(
         schema="alert",
         signature="update_ts()",
-        definition="RETURNS TRIGGER\nLANGUAGE plpgsql AS\n$function$\nBEGIN\n    NEW.ts := now();\n    RETURN NEW;\nEND\n$function$",
+        definition=(
+            "RETURNS TRIGGER\nLANGUAGE plpgsql AS\n$function$\nBEGIN\n"
+            "NEW.ts := now();\n    RETURN NEW;\nEND\n$function$"
+        ),
     )
     op.create_entity(alert_update_ts)
 
@@ -51,7 +53,9 @@ def upgrade() -> None:
             signature=f"trig_update_ts_{table}",
             on_entity=f"alert.{table}",
             is_constraint=False,
-            definition=f"BEFORE UPDATE ON alert.{table} FOR EACH ROW EXECUTE FUNCTION alert.update_ts()",
+            definition=(
+                f"BEFORE UPDATE ON alert.{table} FOR EACH ROW EXECUTE FUNCTION alert.update_ts()"
+            ),
         )
         op.create_entity(update_ts_trigger)
 

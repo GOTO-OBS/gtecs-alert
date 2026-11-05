@@ -1,10 +1,10 @@
 """Functions for detecting coincident events."""
 
+import numpy as np
 from astropy import units as u
 
-import numpy as np
-
 from . import database as alert_db
+
 
 def get_skymap_overlap(skymap1, skymap2, contour=0.95, regrade_nside=128):
     """Get the overlap fraction between two skymaps at a given contour level.
@@ -22,8 +22,8 @@ def get_skymap_overlap(skymap1, skymap2, contour=0.95, regrade_nside=128):
         skymap2.regrade(nside=regrade_nside)
 
     # Get the pixel indices within the contour level
-    contour_ipix1 = set(np.where(skymap1.contours<contour)[0])
-    contour_ipix2 = set(np.where(skymap2.contours<contour)[0])
+    contour_ipix1 = set(np.where(skymap1.contours < contour)[0])
+    contour_ipix2 = set(np.where(skymap2.contours < contour)[0])
     intersection = contour_ipix1.intersection(contour_ipix2)
     if len(intersection) == 0:
         return 0.0
@@ -40,8 +40,8 @@ def get_tile_overlap(notice1, notice2):
     """
     selected1 = notice1.select_tiles()
     selected2 = notice2.select_tiles()
-    tile_set1 = set(selected1['tilename'])
-    tile_set2 = set(selected2['tilename'])
+    tile_set1 = set(selected1["tilename"])
+    tile_set2 = set(selected2["tilename"])
     intersection = tile_set1.intersection(tile_set2)
     if len(intersection) == 0:
         return 0.0
@@ -52,12 +52,8 @@ def get_tile_overlap(notice1, notice2):
 
 
 def find_coincident_events(
-        notice,
-        time_window=10,
-        skymap_contour=0.95,
-        type_limit=True,
-        return_parameters=False
-    ):
+    notice, time_window=10, skymap_contour=0.95, type_limit=True, return_parameters=False
+):
     """Check the AlertDB for any other events with matching times and positions.
 
     Parameters
@@ -99,7 +95,7 @@ def find_coincident_events(
         query = session.query(alert_db.Event)
         query = query.filter(alert_db.Event.time >= start_time.datetime)
         query = query.filter(alert_db.Event.time <= end_time.datetime)
-        query = query.filter(alert_db.Event.name != notice.event_name) # Don't include this event!
+        query = query.filter(alert_db.Event.name != notice.event_name)  # Don't include this event!
         if type_limit:
             query = query.filter(alert_db.Event.type == notice.event_type)
         query = query.order_by(alert_db.Event.time)
@@ -122,7 +118,7 @@ def find_coincident_events(
 
             # For GW events it's possible the most recent notice was a retraction.
             # In which case we'll ignore this event for coincidence checking.
-            if matched_notice.type == 'RETRACTION':
+            if matched_notice.type == "RETRACTION":
                 continue
 
             # Check if either of the notice skymaps or tilesets overlap
@@ -137,12 +133,7 @@ def find_coincident_events(
             # We have a match!
             if return_parameters:
                 time_diff = (notice.event_time - matched_notice.event_time).to(u.second).value
-                params = (
-                    matched_event.db_id,
-                    time_diff,
-                    skymap_overlap,
-                    tile_overlap
-                )
+                params = (matched_event.db_id, time_diff, skymap_overlap, tile_overlap)
                 matched_event_ids.append(params)
             else:
                 # Just append the event ID

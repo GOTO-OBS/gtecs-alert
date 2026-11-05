@@ -7,9 +7,7 @@ import sys
 from sqlalchemy import text
 
 from gtecs.alert import database as db
-from gtecs.alert import params
 from gtecs.alert.database import Base
-from gtecs.common.database import create_database
 
 
 def check_database_connection():
@@ -31,7 +29,8 @@ def check_schema_exists(schema_name):
             # Try to query the information schema to see if our schema exists
             result = session.execute(
                 text(
-                    f"SELECT schema_name FROM information_schema.schemata WHERE schema_name = '{schema_name}'"
+                    "SELECT schema_name FROM information_schema.schemata "
+                    f"WHERE schema_name = '{schema_name}'"
                 )
             ).fetchone()
             return result is not None
@@ -43,9 +42,7 @@ def check_tables_exist(schema_name, base):
     """Check if all expected tables exist in the specified schema."""
     # Get expected table names from SQLAlchemy metadata
     expected_tables = {
-        table.name
-        for table in base.metadata.tables.values()
-        if table.schema == schema_name
+        table.name for table in base.metadata.tables.values() if table.schema == schema_name
     }
 
     try:
@@ -88,9 +85,7 @@ def clear_database(schema_name, base, verbose=False):
     # Get table names from metadata in reverse dependency order
     # We need to delete in reverse order to avoid foreign key constraint issues
     table_names = [
-        table.name
-        for table in reversed(base.metadata.sorted_tables)
-        if table.schema == schema_name
+        table.name for table in reversed(base.metadata.sorted_tables) if table.schema == schema_name
     ]
 
     try:
@@ -99,11 +94,15 @@ def clear_database(schema_name, base, verbose=False):
             for table_name in table_names:
                 # Count rows first for verbose output
                 if verbose:
-                    row_count = session.execute(text(f"SELECT COUNT(*) FROM {schema_name}.{table_name}")).scalar()
+                    row_count = session.execute(
+                        text(f"SELECT COUNT(*) FROM {schema_name}.{table_name}")
+                    ).scalar()
                     if row_count > 0:
                         print(f"  Clearing {row_count} rows from {table_name}")
                 # TRUNCATE automatically resets sequences with RESTART IDENTITY
-                session.execute(text(f"TRUNCATE TABLE {schema_name}.{table_name} RESTART IDENTITY CASCADE"))
+                session.execute(
+                    text(f"TRUNCATE TABLE {schema_name}.{table_name} RESTART IDENTITY CASCADE")
+                )
             session.commit()
 
     except Exception as e:
@@ -111,7 +110,8 @@ def clear_database(schema_name, base, verbose=False):
 
         # Check if it's a foreign key violation
         import psycopg2.errors
-        if isinstance(e.orig if hasattr(e, 'orig') else e, psycopg2.errors.ForeignKeyViolation):
+
+        if isinstance(e.orig if hasattr(e, "orig") else e, psycopg2.errors.ForeignKeyViolation):
             error_msg = str(e)
 
             # Extract both table names from the error message
@@ -133,16 +133,16 @@ def clear_database(schema_name, base, verbose=False):
             if referenced_table and referencing_table:
                 # Find schemas for both tables from metadata
                 referenced_schema = schema_name  # default to current schema
-                referencing_schema = 'public'   # default to public schema
+                referencing_schema = "public"  # default to public schema
 
                 for table in base.metadata.tables.values():
                     if table.name == referenced_table:
-                        referenced_schema = table.schema or 'public'
+                        referenced_schema = table.schema or "public"
                     if table.name == referencing_table:
-                        referencing_schema = table.schema or 'public'
+                        referencing_schema = table.schema or "public"
 
                 print(f"  ERROR clearing rows from {table_name} - foreign key violation.")
-                print(f"    Table {referencing_schema}.{referencing_table} has a foreign", end=' ')
+                print(f"    Table {referencing_schema}.{referencing_table} has a foreign", end=" ")
                 print(f"key referencing {referenced_schema}.{referenced_table}.")
                 print(f"    Please clear the {referencing_schema} schema first.")
             else:
@@ -159,9 +159,7 @@ def run(overwrite=False, verbose=False):
     # Check if we can connect to the gtecs database
     if not check_database_connection():
         print('ERROR: Cannot connect to the "gtecs" database.')
-        print(
-            "       Please check your database configuration and ensure PostgreSQL is running."
-        )
+        print("       Please check your database configuration and ensure PostgreSQL is running.")
         print('       You may need to create the "gtecs" database first.')
         sys.exit(1)
 
@@ -171,9 +169,7 @@ def run(overwrite=False, verbose=False):
     # Check if the alert schema exists
     if not check_schema_exists(schema_name="alert"):
         print('ERROR: Schema "alert" does not exist in the gtecs database.')
-        print(
-            '       Please run "alembic upgrade head" to create the schema and tables.'
-        )
+        print('       Please run "alembic upgrade head" to create the schema and tables.')
         sys.exit(1)
 
     if verbose:
@@ -199,7 +195,7 @@ def run(overwrite=False, verbose=False):
             print("ERROR: Database contains data.")
             print("       Use -o/--overwrite to clear existing data.")
             sys.exit(1)
-        elif getpass.getuser() == 'goto':
+        elif getpass.getuser() == "goto":
             print("ERROR: Attempting to clear GOTO database.")
             print("       This is not allowed for safety reasons.")
             sys.exit(1)

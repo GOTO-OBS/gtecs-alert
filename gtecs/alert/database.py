@@ -5,28 +5,23 @@ import os
 from contextlib import contextmanager
 
 from astropy.time import Time
-
 from gototile.skymap import SkyMap
-
 from gtecs.common.database import get_session as get_session_common
 from gtecs.obs.database.models import Base
-
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, LargeBinary, String
-from sqlalchemy import func
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, LargeBinary, String, func
 from sqlalchemy.orm import backref, relationship, validates
 
 from . import params
 from .notices import Notice as EventNotice
 
-
 __all__ = [
-    'get_session',
-    'session_manager',
-    'Event',
-    'Notice',
+    "get_session",
+    "session_manager",
+    "Event",
+    "Notice",
 ]
 
-SCHEMA = 'alert'
+SCHEMA = "alert"
 
 
 def get_session(user=None, password=None, host=None, echo=None, pool_pre_ping=None):
@@ -115,11 +110,11 @@ class Event(Base):
     """
 
     # Set corresponding SQL table name
-    __tablename__ = 'events'
-    __table_args__ = {'schema': SCHEMA}
+    __tablename__ = "events"
+    __table_args__ = {"schema": SCHEMA}
 
     # Primary key
-    db_id = Column('id', Integer, primary_key=True)
+    db_id = Column("id", Integer, primary_key=True)
 
     # Columns
     name = Column(String(255), nullable=False, unique=True, index=True)
@@ -128,47 +123,48 @@ class Event(Base):
     time = Column(DateTime, nullable=True, default=None)
 
     # Foreign keys
-    coincidence_id = Column(Integer, ForeignKey('alert.coincidences.id'), nullable=True)
+    coincidence_id = Column(Integer, ForeignKey("alert.coincidences.id"), nullable=True)
 
     # Update timestamp
     ts = Column(DateTime, nullable=False, server_default=func.now())
 
     # Foreign relationships
     notices = relationship(
-        'Notice',
-        order_by='Notice.db_id',
-        back_populates='event',
+        "Notice",
+        order_by="Notice.db_id",
+        back_populates="event",
     )
     coincidence = relationship(
-        'Coincidence',
-        order_by='Coincidence.db_id',
-        back_populates='events',
+        "Coincidence",
+        order_by="Coincidence.db_id",
+        back_populates="events",
     )
 
     # Secondary relationships
     surveys = relationship(
-        'Survey',
-        order_by='Survey.db_id',
-        secondary=f'{SCHEMA}.notices',
-        primaryjoin='Notice.event_id == Event.db_id',
-        secondaryjoin='Survey.db_id == Notice.survey_id',
+        "Survey",
+        order_by="Survey.db_id",
+        secondary=f"{SCHEMA}.notices",
+        primaryjoin="Notice.event_id == Event.db_id",
+        secondaryjoin="Survey.db_id == Notice.survey_id",
         backref=backref(  # NB Use legacy backref to add corresponding relationship to Surveys
-            'event',
+            "event",
             uselist=False,
         ),
         viewonly=True,
     )
 
     def __repr__(self):
-        strings = ['db_id={}'.format(self.db_id),
-                   'name={}'.format(self.name),
-                   'type={}'.format(self.type),
-                   'origin={}'.format(self.origin),
-                   'time={}'.format(self.time),
-                   ]
-        return 'Event({})'.format(', '.join(strings))
+        strings = [
+            "db_id={}".format(self.db_id),
+            "name={}".format(self.name),
+            "type={}".format(self.type),
+            "origin={}".format(self.origin),
+            "time={}".format(self.time),
+        ]
+        return "Event({})".format(", ".join(strings))
 
-    @validates('time')
+    @validates("time")
     def validate_times(self, key, field):
         """Use validators to allow various types of input for times."""
         if field is None:
@@ -176,7 +172,7 @@ class Event(Base):
             return None
 
         if isinstance(field, datetime.datetime):
-            value = field.strftime('%Y-%m-%d %H:%M:%S')
+            value = field.strftime("%Y-%m-%d %H:%M:%S")
         elif isinstance(field, Time):
             field.precision = 0  # no D.P on seconds
             value = field.iso
@@ -228,11 +224,11 @@ class Notice(Base):
     """
 
     # Set corresponding SQL table name
-    __tablename__ = 'notices'
-    __table_args__ = {'schema': SCHEMA}
+    __tablename__ = "notices"
+    __table_args__ = {"schema": SCHEMA}
 
     # Primary key
-    db_id = Column('id', Integer, primary_key=True)
+    db_id = Column("id", Integer, primary_key=True)
 
     # Columns
     ivorn = Column(String(255), nullable=False, unique=True)
@@ -241,59 +237,60 @@ class Notice(Base):
     skymap = Column(LargeBinary, nullable=True)
 
     # Foreign keys
-    event_id = Column(Integer, ForeignKey(f'{SCHEMA}.events.id'), nullable=True)
-    survey_id = Column(Integer, ForeignKey('obs.surveys.id'), nullable=True)
+    event_id = Column(Integer, ForeignKey(f"{SCHEMA}.events.id"), nullable=True)
+    survey_id = Column(Integer, ForeignKey("obs.surveys.id"), nullable=True)
 
     # Update timestamp
     ts = Column(DateTime, nullable=False, server_default=func.now())
 
     # Foreign relationships
     event = relationship(
-        'Event',
+        "Event",
         uselist=False,
-        back_populates='notices',
+        back_populates="notices",
     )
     survey = relationship(
-        'Survey',
+        "Survey",
         uselist=False,
         backref=backref(  # NB Use legacy backref to add corresponding relationship to Surveys
-            'notices',
-            order_by='Notice.db_id',
+            "notices",
+            order_by="Notice.db_id",
         ),
     )
 
     # Secondary relationships
     targets = relationship(
-        'Target',
-        order_by='Target.db_id',
-        secondary='obs.surveys',
-        primaryjoin='Survey.db_id == Notice.survey_id',
-        secondaryjoin='Survey.db_id == Target.survey_id',
+        "Target",
+        order_by="Target.db_id",
+        secondary="obs.surveys",
+        primaryjoin="Survey.db_id == Notice.survey_id",
+        secondaryjoin="Survey.db_id == Target.survey_id",
         backref=backref(  # NB Use legacy backref to add corresponding relationship to Targets
-            'notice',
+            "notice",
             uselist=False,
         ),
         viewonly=True,
     )
     coincidence = relationship(
-        'Coincidence',
-        order_by='Coincidence.db_id',
-        secondary='alert.events',
-        primaryjoin='Event.db_id == Notice.event_id',
-        secondaryjoin='Coincidence.db_id == Event.coincidence_id',
-        back_populates='notices',
+        "Coincidence",
+        order_by="Coincidence.db_id",
+        secondary="alert.events",
+        primaryjoin="Event.db_id == Notice.event_id",
+        secondaryjoin="Coincidence.db_id == Event.coincidence_id",
+        back_populates="notices",
         viewonly=True,
     )
 
     def __repr__(self):
-        strings = ['ivorn={}'.format(self.ivorn),
-                   'received={}'.format(self.received),
-                   'event_id={}'.format(self.event_id),
-                   'survey_id={}'.format(self.survey_id),
-                   ]
-        return 'Notice({})'.format(', '.join(strings))
+        strings = [
+            "ivorn={}".format(self.ivorn),
+            "received={}".format(self.received),
+            "event_id={}".format(self.event_id),
+            "survey_id={}".format(self.survey_id),
+        ]
+        return "Notice({})".format(", ".join(strings))
 
-    @validates('received')
+    @validates("received")
     def validate_times(self, key, field):
         """Use validators to allow various types of input for times."""
         if field is None:
@@ -301,7 +298,7 @@ class Notice(Base):
             return None
 
         if isinstance(field, datetime.datetime):
-            value = field.strftime('%Y-%m-%d %H:%M:%S')
+            value = field.strftime("%Y-%m-%d %H:%M:%S")
         elif isinstance(field, Time):
             field.precision = 0  # no D.P on seconds
             value = field.iso
@@ -319,7 +316,7 @@ class Notice(Base):
         if notice.skymap is None:
             # Can't raise an error, it could be a retraction
             skymap_bytes = None
-        elif notice.source == 'LVC' and notice.skymap_url is None:
+        elif notice.source == "LVC" and notice.skymap_url is None:
             # IGWN JSON/Avro alerts contain the encoded skymap embedded in the payload.
             # We don't want to save it twice, so leave the 'skymap' column blank.
             # (The alternative is to remove the skymap from the payload and save it under the
@@ -336,7 +333,7 @@ class Notice(Base):
             if notice.skymap_file is None:
                 # We created our own Skymap (probably a Gaussian)
                 # So we have to save it to a file and read it back in, which is awkward..
-                path = f'/tmp/skymap_{Time.now().isot}.fits'
+                path = f"/tmp/skymap_{Time.now().isot}.fits"
                 notice.skymap.save(path)
             else:
                 # The skymap was downloaded to a temp file, so we need to check if it still exists
@@ -345,7 +342,7 @@ class Notice(Base):
                     notice.get_skymap()
                 path = notice.skymap_file
             # Now open the file and read the bytes
-            with open(path, 'rb') as f:
+            with open(path, "rb") as f:
                 skymap_bytes = f.read()
 
         db_notice = cls(
@@ -388,38 +385,39 @@ class Coincidence(Base):
     """
 
     # Set corresponding SQL table name
-    __tablename__ = 'coincidences'
-    __table_args__ = {'schema': 'alert'}
+    __tablename__ = "coincidences"
+    __table_args__ = {"schema": "alert"}
 
     # Primary key
-    db_id = Column('id', Integer, primary_key=True)
+    db_id = Column("id", Integer, primary_key=True)
 
     # Update timestamp
     ts = Column(DateTime, nullable=False, server_default=func.now())
 
     # Foreign relationships
     events = relationship(
-        'Event',
-        order_by='Event.db_id',
-        back_populates='coincidence',
+        "Event",
+        order_by="Event.db_id",
+        back_populates="coincidence",
     )
 
     # Secondary relationships
     notices = relationship(
-        'Notice',
-        order_by='Notice.db_id',
-        secondary='alert.events',
-        primaryjoin='Event.coincidence_id == Coincidence.db_id',
-        secondaryjoin='Notice.event_id == Event.db_id',
-        back_populates='coincidence',
+        "Notice",
+        order_by="Notice.db_id",
+        secondary="alert.events",
+        primaryjoin="Event.coincidence_id == Coincidence.db_id",
+        secondaryjoin="Notice.event_id == Event.db_id",
+        back_populates="coincidence",
         viewonly=True,
         uselist=True,
     )
 
     def __repr__(self):
-        strings = ['db_id={}'.format(self.db_id),
-                   ]
-        return 'Coincidence({})'.format(', '.join(strings))
+        strings = [
+            "db_id={}".format(self.db_id),
+        ]
+        return "Coincidence({})".format(", ".join(strings))
 
 
 # Registries for other entities
@@ -428,7 +426,7 @@ functions = {}
 triggers = {}
 
 # Define ts update function and triggers for tracking changes
-ts_function = 'update_ts()'
+ts_function = "update_ts()"
 ts_function_sql = """RETURNS TRIGGER
 LANGUAGE plpgsql AS
 $function$
@@ -439,22 +437,23 @@ END
 $function$;
 """
 functions[ts_function] = {
-    'schema': SCHEMA,
-    'signature': ts_function,
-    'definition': ts_function_sql,
+    "schema": SCHEMA,
+    "signature": ts_function,
+    "definition": ts_function_sql,
 }
 tables_with_ts = [
-    table for table in Base.metadata.tables.values()
-    if table.schema == SCHEMA and 'ts' in table.columns
+    table
+    for table in Base.metadata.tables.values()
+    if table.schema == SCHEMA and "ts" in table.columns
 ]
 for table in tables_with_ts:
-    ts_trigger = f'trig_update_ts_{table.name}'
+    ts_trigger = f"trig_update_ts_{table.name}"
     ts_trigger_sql = f"""BEFORE UPDATE ON {SCHEMA}.{table.name}
     FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.update_ts();
     """
     triggers[ts_trigger] = {
-        'schema': SCHEMA,
-        'signature': ts_trigger,
-        'on_entity': f"{SCHEMA}.{table.name}",
-        'definition': ts_trigger_sql,
+        "schema": SCHEMA,
+        "signature": ts_trigger,
+        "on_entity": f"{SCHEMA}.{table.name}",
+        "definition": ts_trigger_sql,
     }

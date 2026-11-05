@@ -1,10 +1,9 @@
-import re
 from logging.config import fileConfig
 
 from alembic_utils.pg_function import PGFunction
 from alembic_utils.pg_trigger import PGTrigger
 from alembic_utils.replaceable_entity import register_entities
-from sqlalchemy import MetaData, create_engine
+from sqlalchemy import create_engine
 
 from alembic import context
 from gtecs.alert import params

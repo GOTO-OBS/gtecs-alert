@@ -4,50 +4,46 @@ import sys
 
 from astropy import units as u
 from astropy.time import Time
-
 from gototile.skymap import SkyMap
-
-from gtecs.alert.notices import Notice
 from gtecs.common import logging
 from gtecs.common.system import get_pid, make_pid_file
 from gtecs.obs import database as db
 
 
-
 def get_skymap(log):
     """Try and get the LVC sky map."""
     # Ask the user for the skymap URL
-    log.info('Please enter a url to the location where the skymap can be found.')
-    log.info('It should look something like')
-    log.info('https://gracedb.ligo.org/api/superevents/<XXXXXX>/files/bayestar.fits.gz')
-    skymap_url = input('Please enter the url: ')
+    log.info("Please enter a url to the location where the skymap can be found.")
+    log.info("It should look something like")
+    log.info("https://gracedb.ligo.org/api/superevents/<XXXXXX>/files/bayestar.fits.gz")
+    skymap_url = input("Please enter the url: ")
     log.debug('User entered "{}"'.format(skymap_url))
 
     # Create a GOTO-tile SkyMap instance
-    log.info('Creating GOTO-tile SkyMap from url {}'.format(skymap_url))
+    log.info("Creating GOTO-tile SkyMap from url {}".format(skymap_url))
     try:
         skymap = SkyMap.from_fits(skymap_url)
         skymap.regrade(128)
-        log.info(f'Skymap loaded: {skymap}')
+        log.info(f"Skymap loaded: {skymap}")
         skymap.path = skymap_url
         return skymap
     except Exception:
-        log.error('Failed to create SkyMap', exc_info=True)
+        log.error("Failed to create SkyMap", exc_info=True)
 
         # Fallback: Ask the user to download it!
         skymap_path = None
         while skymap_path is None:
-            log.warning('Unable to download sky map')
-            log.info('Last resort: please download the sky map yourself.')
-            log.info('If you have already done that, please enter the path to the sky map below.')
-            log.info('If you have not then kill this script, do it, and run the script again.')
+            log.warning("Unable to download sky map")
+            log.info("Last resort: please download the sky map yourself.")
+            log.info("If you have already done that, please enter the path to the sky map below.")
+            log.info("If you have not then kill this script, do it, and run the script again.")
             try:
-                skymap_path = input('Please enter the path: ')
+                skymap_path = input("Please enter the path: ")
             except KeyboardInterrupt:
                 sys.exit()
             log.debug('User entered "{}"'.format(skymap_path))
 
-        log.info('Creating GOTO-tile SkyMap from path {}'.format(skymap_path))
+        log.info("Creating GOTO-tile SkyMap from path {}".format(skymap_path))
         skymap = SkyMap.from_fits(skymap_path)
         skymap.regrade(128)
         skymap.path = skymap_path
@@ -59,30 +55,30 @@ def get_tile_table(skymap, log):
     with db.session_manager() as session:
         # Get the current grid
         db_grid = db.get_current_grid(session)
-        log.info('Found database grid {}'.format(db_grid))
+        log.info("Found database grid {}".format(db_grid))
 
         # Create a SkyGrid from the database Grid
         grid = db_grid.skygrid
         grid.db_id = db_grid.db_id  # store on the SkyGrid class
-        log.info('Created grid {}'.format(grid))
+        log.info("Created grid {}".format(grid))
 
     # Apply the sky map to the grid
     grid.apply_skymap(skymap)
 
     # Get the table of tiles and contained probability
     table = grid.get_table()
-    table.sort('prob', reverse=True)
+    table.sort("prob", reverse=True)
 
     # Mask the table based on tile probs (just using some default strategy)
-    mask = table['prob'] > 0.01
+    mask = table["prob"] > 0.01
     masked_table = table[mask][:50]
 
     # Print the table rows
-    log.info('Created tile table:')
+    log.info("Created tile table:")
     formatted_table = masked_table.copy()
-    formatted_table['ra'].format = '.6f'
-    formatted_table['dec'].format = '.6f'
-    formatted_table['prob'].format = '.4f'
+    formatted_table["ra"].format = ".6f"
+    formatted_table["dec"].format = ".6f"
+    formatted_table["prob"].format = ".4f"
     table_arr = formatted_table.pformat(max_lines=-1, max_width=-1)
     for row in table_arr:
         log.info(row)
@@ -96,26 +92,28 @@ def add_to_db(grid, tile_table, log):
     with db.session_manager() as session:
         # Get the User, or make it if it doesn't exist
         try:
-            db_user = db.get_user(session, username='GW_fallback')
+            db_user = db.get_user(session, username="GW_fallback")
         except ValueError:
-            db_user = db.User('GW_fallback', '', 'GW fallback script')
+            db_user = db.User("GW_fallback", "", "GW fallback script")
 
         # Create a placeholder Event and add it to the database
         # TODO: This all needs to be updated for the new database...
-        event_name = f'LVC_manual_{now.isot}'
-        db_event = db.Event(name=event_name,
-                            source='LVC',
-                            type='GW',
-                            time=now,
-                            )
-        log.info(f'Created Event: {db_event}')
+        event_name = f"LVC_manual_{now.isot}"
+        db_event = db.Event(
+            name=event_name,
+            source="LVC",
+            type="GW",
+            time=now,
+        )
+        log.info(f"Created Event: {db_event}")
 
         # Create Survey and add it to the database
-        db_survey = db.Survey(name=event_name,
-                              skymap=grid.skymap.path,
-                              )
+        db_survey = db.Survey(
+            name=event_name,
+            skymap=grid.skymap.path,
+        )
         db_survey.event = db_event
-        log.info(f'Created Survey: {db_survey}')
+        log.info(f"Created Survey: {db_survey}")
 
         # Get the current grid
         db_grid = db.get_current_grid(session)
@@ -124,7 +122,7 @@ def add_to_db(grid, tile_table, log):
         # This is basically the same as in gtecs.alert.database, but because we don't have
         # an Event class or strategy we use a load of defaults
         db_targets = []
-        for tile_name, tile_weight in tile_table[('tilename', 'prob')]:
+        for tile_name, tile_weight in tile_table[("tilename", "prob")]:
             # Find the matching GridTile
             query = session.query(db.GridTile)
             query = query.filter(db.GridTile.grid == db_grid)
@@ -136,7 +134,7 @@ def add_to_db(grid, tile_table, log):
                 db.ExposureSet(
                     num_exp=4,
                     exptime=60,
-                    filt='L',
+                    filt="L",
                 )
             ]
 
@@ -149,14 +147,14 @@ def add_to_db(grid, tile_table, log):
                     too=True,
                     min_alt=30,
                     max_sunalt=-12,
-                    max_moon='B',
+                    max_moon="B",
                     min_moonsep=10,
                 )
             ]
 
             # Create Target (this will automatically create Pointings)
             db_target = db.Target(
-                name=f'{event_name}_{tile_name}',
+                name=f"{event_name}_{tile_name}",
                 ra=None,  # RA/Dec are inherited from the grid tile
                 dec=None,
                 rank=1,
@@ -172,18 +170,18 @@ def add_to_db(grid, tile_table, log):
                 event=db_event,
             )
             db_targets.append(db_target)
-            log.info(f'Created Target: {db_target}')
+            log.info(f"Created Target: {db_target}")
 
         # Add everything to the database
-        log.info('Adding {} Targets to the database'.format(len(db_targets)))
+        log.info("Adding {} Targets to the database".format(len(db_targets)))
         db.insert_items(session, db_targets)
 
         # Commit changes
         try:
             session.commit()
-            log.info('Changes committed')
+            log.info("Changes committed")
         except Exception:
-            log.warning('Failed to insert: rolling back database')
+            log.warning("Failed to insert: rolling back database")
             # Undo database changes before raising
             session.rollback()
             raise
@@ -191,46 +189,46 @@ def add_to_db(grid, tile_table, log):
 
 def run():
     """Run backup functions."""
-    log = logging.get_logger('backstop')
-    log.info('~~~~~~~~~~~~~~~~~~~~~~~~~')
-    log.info('Backup script started')
+    log = logging.get_logger("backstop")
+    log.info("~~~~~~~~~~~~~~~~~~~~~~~~~")
+    log.info("Backup script started")
 
-    log.info('~~~~~~~~~~~~~~~~~~~~~~~~~')
-    log.info('1) Fetching the event skymap...')
+    log.info("~~~~~~~~~~~~~~~~~~~~~~~~~")
+    log.info("1) Fetching the event skymap...")
     try:
         skymap = get_skymap(log)
     except Exception:
-        log.error('FATAL: Failed to create skymap', exc_info=True)
-        log.error('Cannot continue, please report this to the #ops GOTO Slack channel')
+        log.error("FATAL: Failed to create skymap", exc_info=True)
+        log.error("Cannot continue, please report this to the #ops GOTO Slack channel")
         sys.exit(1)
 
-    log.info('~~~~~~~~~~~~~~~~~~~~~~~~~')
-    log.info('2) Applying skymap to the all-sky grid...')
+    log.info("~~~~~~~~~~~~~~~~~~~~~~~~~")
+    log.info("2) Applying skymap to the all-sky grid...")
     try:
         table, grid = get_tile_table(skymap, log)
     except Exception:
-        log.error('FATAL: Failed to apply skymap to the grid', exc_info=True)
-        log.error('Cannot continue, please report this to the #ops GOTO Slack channel')
+        log.error("FATAL: Failed to apply skymap to the grid", exc_info=True)
+        log.error("Cannot continue, please report this to the #ops GOTO Slack channel")
         sys.exit(1)
 
-    log.info('~~~~~~~~~~~~~~~~~~~~~~~~~')
-    log.info('3) Adding targets to the database...')
+    log.info("~~~~~~~~~~~~~~~~~~~~~~~~~")
+    log.info("3) Adding targets to the database...")
     try:
         add_to_db(grid, table, log)
     except Exception:
-        log.error('FATAL: Failed to add targets to the database', exc_info=True)
-        log.error('Cannot continue, please report this to the #ops GOTO Slack channel')
+        log.error("FATAL: Failed to add targets to the database", exc_info=True)
+        log.error("Cannot continue, please report this to the #ops GOTO Slack channel")
         sys.exit(1)
 
-    log.info('~~~~~~~~~~~~~~~~~~~~~~~~~')
-    log.info('Done')
+    log.info("~~~~~~~~~~~~~~~~~~~~~~~~~")
+    log.info("Done")
 
 
 def main():
     """Main entry point for the script."""
-    pid = get_pid('backstop')
+    pid = get_pid("backstop")
     if pid:
-        print(f'ERROR: Script is already running (PID={pid})')
+        print(f"ERROR: Script is already running (PID={pid})")
         sys.exit(0)
-    with make_pid_file('backstop'):
+    with make_pid_file("backstop"):
         run()

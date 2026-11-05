@@ -10,7 +10,6 @@ from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic_utils.pg_trigger import PGTrigger
-from sqlalchemy import text as sql_text
 
 from alembic import op
 
@@ -58,7 +57,9 @@ def upgrade() -> None:
         signature="trig_update_ts_coincidences",
         on_entity="alert.coincidences",
         is_constraint=False,
-        definition="BEFORE UPDATE ON alert.coincidences\n    FOR EACH ROW EXECUTE FUNCTION alert.update_ts()",
+        definition=(
+            "BEFORE UPDATE ON alert.coincidences FOR EACH ROW EXECUTE FUNCTION alert.update_ts()"
+        ),
     )
     op.create_entity(update_ts_trigger)
 
@@ -82,9 +83,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Downgrade schema."""
     # Remove foreign key from Events table
-    op.drop_constraint(
-        "events_coincidence_id_fkey", "events", schema="alert", type_="foreignkey"
-    )
+    op.drop_constraint("events_coincidence_id_fkey", "events", schema="alert", type_="foreignkey")
     op.drop_column("events", "coincidence_id", schema="alert")
 
     # Drop the trigger
