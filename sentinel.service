@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 Type=simple
 User=goto
-ExecStart=/home/goto/.local/bin/sentinel start
+ExecStart=/home/goto/.local/bin/sentinel run
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
