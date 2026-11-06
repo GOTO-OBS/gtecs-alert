@@ -20,6 +20,7 @@ from astropy.time import Time
 from astropy.utils.data import download_file
 from gototile.grid import SkyGrid
 from gototile.skymap import SkyMap
+from gtecs.obs import database as obs_db
 from hop.models import AvroBlob, JSONBlob, VOEvent
 
 # Load the strategy definitions
@@ -93,7 +94,8 @@ class Notice:
         - Notice.from_payload(raw_payload)
     """
 
-    def __init__(self, message):
+    def __init__(self, message):  # noqa: PLR0912 PLR0915
+        """Initialize a Notice from a hop.models message class."""
         self.creation_time = Time.now()
 
         # Store the message on the class
@@ -197,7 +199,8 @@ class Notice:
         elif "$schema" in self.content:
             # It's a GCN using the Unified schema
             publisher, *rest = self.content["$schema"].split("/notices/")[-1].split("/")
-            title = "_".join(rest).strip(".schema.json")
+            title = "_".join(rest)
+            title = title.removesuffix(".schema.json")
             title += "_" + self.content["trigger_time"]
             self.ivorn = f"ivo://nasa.gsfc.gcn/{publisher}#{title}"
         elif "superevent_id" in self.content:
@@ -254,15 +257,21 @@ class Notice:
         self.selected_tiles = None
 
     def __repr__(self):
-        return "{}(ivorn={})".format(self.__class__.__name__, self.ivorn)
+        """Return a string representation of the Notice."""
+        return f"{self.__class__.__name__}(ivorn={self.ivorn})"
 
     def __eq__(self, other):
+        """Check if two Notice objects are equal based on their message content."""
         if not isinstance(other, Notice):
             return NotImplemented
         return self.message == other.message
 
+    def __hash__(self):
+        """Return a hash based on the message content."""
+        return hash(self.message)
+
     @staticmethod
-    def _get_subclass(message):
+    def _get_subclass(message):  # noqa: PLR0911
         """Get the correct class of notice by trying each subclass."""
         base_notice = Notice(message)
         try:
@@ -272,9 +281,7 @@ class Notice:
                     hasattr(base_notice, "top_params")
                     and "AlertType" in base_notice.top_params
                     and base_notice.top_params["AlertType"]["value"].upper() == "RETRACTION"
-                ):
-                    return GWRetractionNotice(message)
-                elif (
+                ) or (
                     "alert_type" in base_notice.content
                     and base_notice.content["alert_type"].upper() == "RETRACTION"
                 ):
@@ -298,6 +305,8 @@ class Notice:
                 # For now we only care about the IceCube neutrino alerts.
                 if hasattr(base_notice, "ivorn") and "ICECUBE" in base_notice.ivorn:
                     return IceCubeNotice(message)
+                else:
+                    pass
         except InvalidNoticeError:
             # For whatever reason the notice isn't valid, so fall back to the default class
             pass
@@ -307,8 +316,8 @@ class Notice:
     def from_message(cls, message):
         """Create a Notice (or appropriate subclass) from a hop.models message class."""
         notice = cls._get_subclass(message)
-        if cls != Notice and cls != notice.__class__:
-            raise ValueError("Subtype mismatch (`{}` detected)".format(notice.__class__.__name__))
+        if cls not in (Notice, notice.__class__):
+            raise ValueError(f"Subtype mismatch (`{notice.__class__.__name__}` detected)")
         return notice
 
     @classmethod
@@ -321,7 +330,7 @@ class Notice:
     @classmethod
     def from_url(cls, url, timeout=5):
         """Create a Notice (or appropriate subclass) by downloading from the given URL."""
-        with urlopen(url, timeout=timeout) as r:
+        with urlopen(url, timeout=timeout) as r:  # noqa: S310
             payload = r.read()
         notice = cls.from_payload(payload)
         notice.url = url  # store the URL for reference
@@ -414,13 +423,11 @@ class Notice:
         if grid is None or not isinstance(grid, SkyGrid):
             # If we're not given a grid, try getting it from the ObsDB
             try:
-                from gtecs.obs import database as obs_db
-
                 with obs_db.session_manager() as session:
                     db_grid = obs_db.get_current_grid(session)
                     grid = db_grid.skygrid
-            except Exception:
-                raise ValueError("No grid provided and cannot get current grid from ObsDB")
+            except Exception as err:
+                raise ValueError("No grid provided and cannot get current grid from ObsDB") from err
 
         # We need a skymap to select tiles
         if self.skymap is None:
@@ -450,13 +457,11 @@ class Notice:
         if grid is None or not isinstance(grid, SkyGrid):
             # If we're not given a grid, try getting it from the ObsDB
             try:
-                from gtecs.obs import database as obs_db
-
                 with obs_db.session_manager() as session:
                     db_grid = obs_db.get_current_grid(session)
                     grid = db_grid.skygrid
-            except Exception:
-                raise ValueError("No grid provided and cannot get current grid from ObsDB")
+            except Exception as err:
+                raise ValueError("No grid provided and cannot get current grid from ObsDB") from err
 
         # Get the full tile table (this will require the skymap, and will also cache the grid)
         grid_tiles = self.get_tiles(grid)
@@ -501,7 +506,7 @@ class Notice:
         return "DEFAULT"
 
     @staticmethod
-    def get_strategy_details(name="DEFAULT", time=None):
+    def get_strategy_details(name="DEFAULT", time=None):  # noqa: PLR0912
         """Get details of the requested strategy."""
         name = name.upper()
         if time is None:
@@ -567,7 +572,8 @@ class Notice:
 class GWNotice(Notice):
     """A class to represent a Gravitational Wave detection notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload):  # noqa: PLR0912 PLR0915
+        """Initialize a GWNotice from a raw message payload."""
         super().__init__(payload)
 
         # Check source
@@ -591,9 +597,12 @@ class GWNotice(Notice):
                 # Fallback for older notices that didn't include the significance
                 # This uses the "official" definition of 1/month for CBC and 1/year for bursts,
                 # see https://emfollow.docs.ligo.org/userguide/analysis/index.html#alert-threshold
-                if self.group == "CBC" and self.far < 12 / (60 * 60 * 24 * 365):
-                    self.significant = True
-                elif self.group == "Burst" and self.far < 1 / (60 * 60 * 24 * 365):
+                if (
+                    self.group == "CBC"
+                    and self.far < 12 / (60 * 60 * 24 * 365)
+                    or self.group == "Burst"
+                    and self.far < 1 / (60 * 60 * 24 * 365)
+                ):
                     self.significant = True
                 else:
                     self.significant = False
@@ -702,7 +711,7 @@ class GWNotice(Notice):
         if hasattr(self, "_gracedb_files"):
             return self._gracedb_files
         url = self.gracedb_url.replace("superevents", "api/superevents").replace("view", "files")
-        r = requests.get(url)
+        r = requests.get(url, timeout=5)
         r.raise_for_status()
         self._gracedb_files = [f for f in r.json().values()]  # JSON is a dict of {filename: url}
         return self._gracedb_files
@@ -712,7 +721,7 @@ class GWNotice(Notice):
         if hasattr(self, "_gracedb_logs"):
             return self._gracedb_logs
         url = self.gracedb_url.replace("superevents", "api/superevents").replace("view", "logs")
-        r = requests.get(url)
+        r = requests.get(url, timeout=5)
         r.raise_for_status()
         self._gracedb_logs = r.json()["log"]
         return self._gracedb_logs
@@ -723,7 +732,7 @@ class GWNotice(Notice):
         # Note we can't include the GraceDB version number (the ',0' at the end) for IGWN alerts,
         # since that's not included in the message payload.
         if isinstance(self.message, VOEvent):
-            filename = self.attrib["ivorn"].split("#")[-1] + ".xml"
+            filename = self.message.attrib["ivorn"].split("#")[-1] + ".xml"
         elif isinstance(self.message, JSONBlob):
             filename = f"{self.event_id}-{self.type.lower()}.json"
         elif isinstance(self.message, AvroBlob):
@@ -743,13 +752,14 @@ class GWNotice(Notice):
         # So we need to match the name and the time.
         # But apparently the log created time doesn't necessarily match the creation time in the
         # event, so we check to within a few seconds. Hopefully that's good enough.
+        time_margin = 5 * u.second
         matched_logs = []
         for log in gracedb_logs:
             log_time = Time.strptime(log["created"], "%Y-%m-%d %H:%M:%S %Z")
             if (
                 log["filename"].endswith(notice_type.lower())
                 and self.type.lower() in log["filename"].lower()
-                and abs(log_time - self.time).to("second").value < 5
+                and abs(log_time - self.time).to("second") < time_margin
             ):
                 matched_logs.append(log)
         if len(matched_logs) == 0:
@@ -881,7 +891,7 @@ class GWNotice(Notice):
         return gwskynet_data
 
     @classmethod
-    def from_gracedb(cls, name, which_notice="last"):
+    def from_gracedb(cls, name, which_notice="last"):  # noqa: PLR0912 PLR0915
         """Create a GWNotice by downloading the VOEvent XML from GraceDB.
 
         Arguments:
@@ -960,7 +970,7 @@ class GWNotice(Notice):
         # Otherwise we're going to need to look at all the notices for this event.
         # Start by getting the event logs.
         url = f"https://gracedb.ligo.org/api/superevents/{event_id}/logs/"
-        r = requests.get(url)
+        r = requests.get(url, timeout=5)
         data = json.loads(r.content.decode())
         if "error" in data:
             raise ValueError(f"Error getting logs for event {event_id}: {data['error']}")
@@ -986,10 +996,7 @@ class GWNotice(Notice):
         if notice_type == "":
             # 1) Just the event ID was given, so select from all the available notices.
             # Default to XML, though it's a bit arbitrary.
-            if len(xml_logs) > 0:
-                logs = xml_logs
-            else:
-                logs = igwn_logs
+            logs = xml_logs if len(xml_logs) > 0 else igwn_logs
             if which_notice == "first":
                 index = 0
             elif which_notice == "last":
@@ -1052,7 +1059,7 @@ class GWNotice(Notice):
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self):  # noqa: PLR0915
         """Get the observing strategy key."""
         if self.skymap is None:
             raise ValueError("Cannot determine strategy without skymap")
@@ -1062,9 +1069,7 @@ class GWNotice(Notice):
 
             We will always prioritise the notices with RAVEN external coincidence data.
             """
-            if notice.external is not None:
-                return True
-            return False
+            return notice.external is not None
 
         def isReal(notice, far_factor=1, skynet_cutoff=0.5):
             """Test for if this event is likely to be significant.
@@ -1082,15 +1087,15 @@ class GWNotice(Notice):
             contain the skymap names (see get_gwskynet() for details).
 
             """
-            if notice.significant:
-                return True
-            elif notice.group == "CBC" and (notice.far * 60 * 60 * 24 * 365) < (12 * far_factor):
-                return True
-            elif notice.group == "Burst" and (notice.far * 60 * 60 * 24 * 365) < (1 * far_factor):
-                return True
-            elif notice.gwskynet is not None and notice.gwskynet["score"] > skynet_cutoff:
-                return True
-            return False
+            return (
+                notice.significant
+                or notice.group == "CBC"
+                and (notice.far * 60 * 60 * 24 * 365) < (12 * far_factor)
+                or notice.group == "Burst"
+                and (notice.far * 60 * 60 * 24 * 365) < (1 * far_factor)
+                or notice.gwskynet is not None
+                and notice.gwskynet["score"] > skynet_cutoff
+            )
 
         def isBright(notice, prob_cutoff=0.5, ns_dist_cutoff=250, bh_dist_cutoff=250):
             """Test for if GOTO could likely observe a counterpart to this notice.
@@ -1118,9 +1123,8 @@ class GWNotice(Notice):
             if weighted_pns > prob_cutoff:
                 if distance is not None and distance < ns_dist_cutoff:
                     return True
-            else:
-                if distance is not None and distance < bh_dist_cutoff:
-                    return True
+            elif distance is not None and distance < bh_dist_cutoff:
+                return True
             return False
 
         def isClose(notice, dist_cufoff=2000):
@@ -1151,9 +1155,7 @@ class GWNotice(Notice):
             """
             grid_tiles = notice.get_tiles()
             mask = grid_tiles["contour"] < selection_contour
-            if sum(mask) < tile_cutoff:
-                return True
-            return False
+            return sum(mask) < tile_cutoff
 
         # Strategy parameters
         # TODO: add to params?
@@ -1169,28 +1171,25 @@ class GWNotice(Notice):
         if isCoincident(self):
             # External coincidences are always highest priority, regardless of other factors.
             strategy = "GW_RANK_1"
-        else:
-            if not isReal(self, FAR_FACTOR, SKYNET_CUTOFF):
-                # Ignore non-significant events
-                return "IGNORE"
+        elif not isReal(self, FAR_FACTOR, SKYNET_CUTOFF):
+            # Ignore non-significant events
+            return "IGNORE"
+        elif isBright(self, PROB_CUTOFF, NS_DIST_CUTOFF, BH_DIST_CUTOFF):
+            # Select bright events for follow-up
+            if self.significant:  # noqa: SIM108
+                # Trigger WAKEUP if significant
+                strategy = "GW_RANK_2"
             else:
-                if isBright(self, PROB_CUTOFF, NS_DIST_CUTOFF, BH_DIST_CUTOFF):
-                    # Select bright events for follow-up
-                    if self.significant:
-                        # Trigger WAKEUP if significant
-                        strategy = "GW_RANK_2"
-                    else:
-                        # Identical strategy to GW_RANK_2, but no WAKEUP (and lower pointing rank)
-                        strategy = "GW_RANK_3"
-                else:
-                    if isQuick(self, SELECTION_CONTOUR, TILE_CUTOFF) and isClose(self, DIST_CUTOFF):
-                        # Non-bright events that we can observe quickly are still worth selecting,
-                        # as long as they're also within a minimum luminosity distance.
-                        # We'll only do a lower exposure time, same as the all-sky survey
-                        strategy = "GW_RANK_4"
-                    else:
-                        # Not bright or quick, so just ignore
-                        return "IGNORE"
+                # Identical strategy to GW_RANK_2, but no WAKEUP (and lower pointing rank)
+                strategy = "GW_RANK_3"
+        elif isQuick(self, SELECTION_CONTOUR, TILE_CUTOFF) and isClose(self, DIST_CUTOFF):
+            # Non-bright events that we can observe quickly are still worth selecting,
+            # as long as they're also within a minimum luminosity distance.
+            # We'll only do a lower exposure time, same as the all-sky survey
+            strategy = "GW_RANK_4"
+        else:
+            # Not bright or quick, so just ignore
+            return "IGNORE"
 
         # Now we alter the cadence based on the skymap area, ~how much GOTO can cover in an hour.
         # Roughly 5 mins per tile, so 12 tiles per hour.
@@ -1208,7 +1207,7 @@ class GWNotice(Notice):
             return strategy + "_WIDE"
 
     @property
-    def slack_details(self):
+    def slack_details(self):  # noqa: PLR0912 PLR0915
         """Get details for Slack messages."""
         msg = ""
 
@@ -1233,10 +1232,11 @@ class GWNotice(Notice):
                 key=lambda key: self.classification[key],
                 reverse=True,
             )
+            classification_limit = 0.0005  # Only show classifications with >0.05% probability
             class_list = [
                 f"{key}:{self.classification[key]:.1%}"
                 for key in sorted_classification
-                if self.classification[key] > 0.0005
+                if self.classification[key] > classification_limit
             ]
             msg += f"Classification: {', '.join(class_list)}\n"
         elif self.group == "Burst":
@@ -1246,10 +1246,8 @@ class GWNotice(Notice):
             msg += "Classification: *UNKNOWN*\n"
         if self.properties is not None:
             msg += f"HasNS: {self.properties['HasNS']:.0%}\n"
-            try:
+            if "HasRemnant" in self.properties:
                 msg += f"HasRemnant: {self.properties['HasRemnant']:.0%}\n"
-            except KeyError:
-                pass
         if self.gwskynet is not None:
             msg += f"GWSkyNet score: {self.gwskynet['score']:.4f}\n"
         else:
@@ -1312,6 +1310,7 @@ class GWRetractionNotice(Notice):
     """A class to represent a Gravitational Wave retraction notice."""
 
     def __init__(self, payload):
+        """Initialize a GW retraction notice."""
         super().__init__(payload)
 
         # Check source
@@ -1360,6 +1359,7 @@ class FermiNotice(Notice):
     """A class to represent a Fermi detection notice."""
 
     def __init__(self, payload):
+        """Initialize a Fermi notice."""
         super().__init__(payload)
 
         # Check source
@@ -1372,7 +1372,7 @@ class FermiNotice(Notice):
         if hasattr(self, "top_params"):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
-            if packet_id == 115:  # FERMI_GBM_FIN_POS
+            if packet_id == 115:  # noqa: PLR2004
                 self.type = "GBM_FIN_POS"
             else:
                 msg = f"Unrecognised packet type {packet_id} for Fermi notice"
@@ -1446,7 +1446,8 @@ class FermiNotice(Notice):
             raise ValueError("Cannot determine strategy without skymap")
 
         # Select based on 1sigma area
-        if self.skymap.get_contour_area(0.68) < 100:
+        narrow_area_cutoff = 100  # sq deg
+        if self.skymap.get_contour_area(0.68) < narrow_area_cutoff:
             return "GRB_FERMI_NARROW"
         else:
             return "GRB_FERMI_WIDE"
@@ -1471,6 +1472,7 @@ class SwiftNotice(Notice):
     """A class to represent a Swift detection notice."""
 
     def __init__(self, payload):
+        """Initialize a Swift notice."""
         super().__init__(payload)
 
         # Check source
@@ -1483,7 +1485,7 @@ class SwiftNotice(Notice):
         if hasattr(self, "top_params"):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
-            if packet_id == 61:  # SWIFT_BAT_GRB_POS_ACK
+            if packet_id == 61:  # noqa: PLR2004
                 self.type = "BAT_GRB_POS"
             else:
                 msg = f"Unrecognised packet type {packet_id} for Swift notice"
@@ -1554,6 +1556,7 @@ class GECAMNotice(Notice):
     """A class to represent a GECAM detection notice."""
 
     def __init__(self, payload):
+        """Initialize a GECAM notice."""
         super().__init__(payload)
 
         # Check source
@@ -1565,7 +1568,7 @@ class GECAMNotice(Notice):
         if hasattr(self, "top_params"):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
-            if packet_id == 189:
+            if packet_id == 189:  # noqa: PLR2004
                 self.type = "GND"
             else:
                 msg = f"Unrecognised packet type {packet_id} for GECAM notice"
@@ -1634,6 +1637,7 @@ class EinsteinProbeNotice(Notice):
     """A class to represent a Einstein Probe detection notice."""
 
     def __init__(self, payload):
+        """Initialize a EinsteinProbe notice."""
         super().__init__(payload)
 
         # Check source
@@ -1704,7 +1708,8 @@ class EinsteinProbeNotice(Notice):
 class SVOMNotice(Notice):
     """A class to represent a SVOM detection notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload):  # noqa: PLR0912
+        """Initialize a SVOM notice."""
         super().__init__(payload)
 
         # Check source
@@ -1717,9 +1722,9 @@ class SVOMNotice(Notice):
         if hasattr(self, "top_params"):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
-            if packet_id == 201:
+            if packet_id == 201:  # noqa: PLR2004
                 self.type = "GRM_TRIGGER"
-            elif packet_id == 202:
+            elif packet_id == 202:  # noqa: PLR2004
                 self.type = "ECLAIRS_WAKEUP"
             else:
                 msg = f"Unrecognised packet type {packet_id} for SVOM notice"
@@ -1743,7 +1748,7 @@ class SVOMNotice(Notice):
                     try:
                         self.properties[key] = float(self.properties[key])
                     except ValueError:
-                        pass
+                        self.properties[key] = self.properties[key]  # Keep as string
 
             # Time and position
             event_location = self.message.WhereWhen["ObsDataLocation"]["ObservationLocation"]
@@ -1751,7 +1756,7 @@ class SVOMNotice(Notice):
             self.event_time = Time(event_time)
             if "Position2D" not in event_location["AstroCoords"]:
                 # Throw out events that don't have localisations
-                msg = "SVOM {} notice does not include a position ".format(self.type)
+                msg = f"SVOM {self.type} notice does not include a position "
                 raise InvalidNoticeError(msg)
             event_position = event_location["AstroCoords"]["Position2D"]
             self.position = SkyCoord(
@@ -1815,6 +1820,7 @@ class IceCubeNotice(Notice):
     """A class to represent an IceCube neutrino (NU) detection notice."""
 
     def __init__(self, payload):
+        """Initialize an IceCube notice."""
         super().__init__(payload)
 
         # Check source
@@ -1828,11 +1834,11 @@ class IceCubeNotice(Notice):
         if hasattr(self, "top_params"):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
-            if packet_id == 173:
+            if packet_id == 173:  # noqa: PLR2004
                 self.type = "ASTROTRACK_GOLD"
-            elif packet_id == 174:
+            elif packet_id == 174:  # noqa: PLR2004
                 self.type = "ASTROTRACK_BRONZE"
-            elif packet_id == 176:
+            elif packet_id == 176:  # noqa: PLR2004
                 self.type = "CASCADE"
             else:
                 msg = f"Unrecognised Neutrino packet type {packet_id} for source={self.source}"

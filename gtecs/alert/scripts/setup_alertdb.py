@@ -4,6 +4,7 @@ import argparse
 import getpass
 import sys
 
+from psycopg2.errors import ForeignKeyViolation
 from sqlalchemy import text
 
 from gtecs.alert import database as db
@@ -29,7 +30,7 @@ def check_schema_exists(schema_name):
             # Try to query the information schema to see if our schema exists
             result = session.execute(
                 text(
-                    "SELECT schema_name FROM information_schema.schemata "
+                    "SELECT schema_name FROM information_schema.schemata "  # noqa: S608
                     f"WHERE schema_name = '{schema_name}'"
                 )
             ).fetchone()
@@ -50,7 +51,7 @@ def check_tables_exist(schema_name, base):
             # Query for all tables in the specified schema
             result = session.execute(
                 text(
-                    f"SELECT table_name FROM information_schema.tables "
+                    "SELECT table_name FROM information_schema.tables "  # noqa: S608
                     f"WHERE table_schema = '{schema_name}' AND table_type = 'BASE TABLE'"
                 )
             ).fetchall()
@@ -71,7 +72,7 @@ def check_database_empty(schema_name, base):
             for table in base.metadata.tables.values():
                 if table.schema == schema_name:
                     result = session.execute(
-                        text(f"SELECT COUNT(*) FROM {schema_name}.{table.name}")
+                        text(f"SELECT COUNT(*) FROM {schema_name}.{table.name}")  # noqa: S608
                     ).scalar()
                     if result > 0:
                         return False
@@ -80,7 +81,7 @@ def check_database_empty(schema_name, base):
         return False
 
 
-def clear_database(schema_name, base, verbose=False):
+def clear_database(schema_name, base, verbose=False):  # noqa: PLR0912
     """Clear all data from tables in the specified schema while preserving structure."""
     # Get table names from metadata in reverse dependency order
     # We need to delete in reverse order to avoid foreign key constraint issues
@@ -95,7 +96,7 @@ def clear_database(schema_name, base, verbose=False):
                 # Count rows first for verbose output
                 if verbose:
                     row_count = session.execute(
-                        text(f"SELECT COUNT(*) FROM {schema_name}.{table_name}")
+                        text(f"SELECT COUNT(*) FROM {schema_name}.{table_name}")  # noqa: S608
                     ).scalar()
                     if row_count > 0:
                         print(f"  Clearing {row_count} rows from {table_name}")
@@ -109,9 +110,8 @@ def clear_database(schema_name, base, verbose=False):
         session.rollback()
 
         # Check if it's a foreign key violation
-        import psycopg2.errors
 
-        if isinstance(e.orig if hasattr(e, "orig") else e, psycopg2.errors.ForeignKeyViolation):
+        if isinstance(e.orig if hasattr(e, "orig") else e, ForeignKeyViolation):
             error_msg = str(e)
 
             # Extract both table names from the error message
@@ -153,9 +153,8 @@ def clear_database(schema_name, base, verbose=False):
         sys.exit(1)
 
 
-def run(overwrite=False, verbose=False):
+def run(overwrite=False, verbose=False):  # noqa: PLR0912
     """Create and fill the database."""
-
     # Check if we can connect to the gtecs database
     if not check_database_connection():
         print('ERROR: Cannot connect to the "gtecs" database.')
@@ -213,7 +212,7 @@ def run(overwrite=False, verbose=False):
 
 
 def main():
-    """Main entry point for the script."""
+    """Get command line arguments and run the script."""
     description = """Setup the sentinel alert database.
 
     The database schema must already exist (created via alembic).

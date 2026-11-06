@@ -29,7 +29,7 @@ PYRO_HOST = config["PYRO_HOST"]
 if PYRO_HOST == "localhost":
     PYRO_HOST = LOCAL_HOST
 PYRO_PORT = config["PYRO_PORT"]
-PYRO_URI = "PYRO:sentinel@{}:{}".format(PYRO_HOST, PYRO_PORT)
+PYRO_URI = f"PYRO:sentinel@{PYRO_HOST}:{PYRO_PORT}"
 PYRO_TIMEOUT = config["PYRO_TIMEOUT"]
 SYSTEMD_SUDO = config["SYSTEMD_SUDO"]
 LOCAL_IVO = config["LOCAL_IVO"]

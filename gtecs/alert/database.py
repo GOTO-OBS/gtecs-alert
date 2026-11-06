@@ -155,12 +155,13 @@ class Event(Base):
     )
 
     def __repr__(self):
+        """Return a string representation of the Event."""
         strings = [
-            "db_id={}".format(self.db_id),
-            "name={}".format(self.name),
-            "type={}".format(self.type),
-            "origin={}".format(self.origin),
-            "time={}".format(self.time),
+            f"db_id={self.db_id}",
+            f"name={self.name}",
+            f"type={self.type}",
+            f"origin={self.origin}",
+            f"time={self.time}",
         ]
         return "Event({})".format(", ".join(strings))
 
@@ -282,11 +283,12 @@ class Notice(Base):
     )
 
     def __repr__(self):
+        """Return a string representation of the Notice."""
         strings = [
-            "ivorn={}".format(self.ivorn),
-            "received={}".format(self.received),
-            "event_id={}".format(self.event_id),
-            "survey_id={}".format(self.survey_id),
+            f"ivorn={self.ivorn}",
+            f"received={self.received}",
+            f"event_id={self.event_id}",
+            f"survey_id={self.survey_id}",
         ]
         return "Notice({})".format(", ".join(strings))
 
@@ -333,7 +335,7 @@ class Notice(Base):
             if notice.skymap_file is None:
                 # We created our own Skymap (probably a Gaussian)
                 # So we have to save it to a file and read it back in, which is awkward..
-                path = f"/tmp/skymap_{Time.now().isot}.fits"
+                path = f"/tmp/skymap_{Time.now().isot}.fits"  # noqa: S108
                 notice.skymap.save(path)
             else:
                 # The skymap was downloaded to a temp file, so we need to check if it still exists
@@ -414,8 +416,9 @@ class Coincidence(Base):
     )
 
     def __repr__(self):
+        """Return a string representation of the Coincidence."""
         strings = [
-            "db_id={}".format(self.db_id),
+            f"db_id={self.db_id}",
         ]
         return "Coincidence({})".format(", ".join(strings))
 

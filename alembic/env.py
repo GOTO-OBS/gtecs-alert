@@ -1,3 +1,5 @@
+"""Alembic environment configuration."""
+
 from logging.config import fileConfig
 
 from alembic_utils.pg_function import PGFunction
@@ -41,31 +43,24 @@ register_entities(entities)
 
 def get_url() -> str:
     """Get the database URL from the package config."""
-    url = "postgresql://{}:{}@{}/gtecs".format(
-        params.DATABASE_USER, params.DATABASE_PASSWORD, params.DATABASE_HOST
-    )
+    url = f"postgresql://{params.DATABASE_USER}:{params.DATABASE_PASSWORD}@{params.DATABASE_HOST}/gtecs"
     return url
 
 
 def include_name(name, type_, parent_names):
     """Include only specific object types in autogenerate."""
-    if type_ == "grant_table":
-        # Exclude tracking grants
-        return False
-    else:
-        return True
+    # Exclude tracking grants
+    return type_ != "grant_table"
 
 
 def include_object(object, name, type_, reflected, compare_to):
     """Include only specific objects in autogenerate."""
     # Only generate migration operations for alert schema objects
-    if hasattr(object, "schema"):
-        if object.schema != "alert":
-            return False
-    # For reflected objects (from database), only include alert schema
-    if reflected and hasattr(object, "schema") and object.schema != "alert":
+    if hasattr(object, "schema") and object.schema != "alert":
         return False
-    return True
+    # For reflected objects (from database), only include alert schema
+    # TODO: Isn't this redundant with the previous check?
+    return not (reflected and hasattr(object, "schema") and object.schema != "alert")
 
 
 def run_migrations_offline() -> None:

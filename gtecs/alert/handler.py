@@ -177,7 +177,9 @@ def add_survey_to_database(notice, time=None, log=None):
     return survey_id
 
 
-def check_coincident_events(notice, time_window=10, skymap_contour=0.95, time=None, log=None):
+def check_coincident_events(  # noqa: PLR0912 PLR0915
+    notice, time_window=10, skymap_contour=0.95, time=None, log=None
+):
     """Check the AlertDB for any events with matching times and tile sets.
 
     Returns True if a better event was found, False if not.
@@ -236,50 +238,49 @@ def check_coincident_events(notice, time_window=10, skymap_contour=0.95, time=No
                 # so we just need to add our new event to it
                 db_event.coincidence = matched_event.coincidence
                 log.debug(f"Extending Coincidence group {matched_event.coincidence.db_id}")
+            # Somehow our new Event is already in a Coincidence group.
+            # This could happen if we're looping through matched events, and we've just
+            # added or created a new group.
+            # Or this is an update notice for an already-existing event.
+            elif matched_event.coincidence == db_event.coincidence:
+                # That's fine, they're already in the same group.
+                log.debug(f"Already in Coincidence group {db_event.coincidence.db_id}")
+            elif matched_event.coincidence is None:
+                # The matched Event is not in a Coincidence group, so we can add it to ours.
+                # This could happen if Event A and Event B weren't matched,
+                # now Event C comes along and matches both. So we created a new group with
+                # Event A, and now we backfill it onto Event B.
+                matched_event.coincidence = db_event.coincidence
+                log.debug(f"Backfilling Coincidence group {db_event.coincidence.db_id}")
             else:
-                # Somehow our new Event is already in a Coincidence group.
-                # This could happen if we're looping through matched events, and we've just
-                # added or created a new group.
-                # Or this is an update notice for an already-existing event.
-                if matched_event.coincidence == db_event.coincidence:
-                    # That's fine, they're already in the same group.
-                    log.debug(f"Already in Coincidence group {db_event.coincidence.db_id}")
-                elif matched_event.coincidence is None:
-                    # The matched Event is not in a Coincidence group, so we can add it to ours.
-                    # This could happen if Event A and Event B weren't matched,
-                    # now Event C comes along and matches both. So we created a new group with
-                    # Event A, and now we backfill it onto Event B.
-                    matched_event.coincidence = db_event.coincidence
-                    log.debug(f"Backfilling Coincidence group {db_event.coincidence.db_id}")
-                else:
-                    # Here we have a problem, our new Event is in a different group
-                    # than this one that was matched to it.
-                    # This should be very uncommon, but it could happen e.g.
-                    # - Event A and B have identical timestamps and are grouped together,
-                    # - Event C and D have a different timestamp 11 seconds away from the first,
-                    #   so they're grouped together into a new group,
-                    # - Event E has appears in between the two times, so is matched to all 4.
-                    # (this is assuming all their skymaps all overlap).
-                    # The matched events should be sorted by time, so if we've already matched
-                    # this new event to a group then we should keep it and move this matched event
-                    # into it.
-                    log.warning("Multiple Coincidence groups detected!")
-                    msg = f"Merging {matched_event.coincidence.db_id}"
-                    msg += " into {db_event.coincidence.db_id}"
-                    log.warning(msg)
-                    # Now we have a problem because there might be other events in the second
-                    # group which weren't matched to this new notice!
-                    # So we need to query for them and change their group too.
-                    query = session.query(alert_db.Event)
-                    query = query.filter(alert_db.Event.coincidence == matched_event.coincidence)
-                    query = query.filter(alert_db.Event != matched_event)
-                    grouped_events = query.all()
-                    # Now replace the groups for these events
-                    log.debug(f"Backfilling Coincidence group {db_event.coincidence.db_id}")
-                    matched_event.coincidence = db_event.coincidence
-                    for grouped_event in grouped_events:
-                        log.debug(f"Backfilling secondary Event {db_event.name}")
-                        grouped_event.coincidence = db_event.coincidence
+                # Here we have a problem, our new Event is in a different group
+                # than this one that was matched to it.
+                # This should be very uncommon, but it could happen e.g.
+                # - Event A and B have identical timestamps and are grouped together,
+                # - Event C and D have a different timestamp 11 seconds away from the first,
+                #   so they're grouped together into a new group,
+                # - Event E has appears in between the two times, so is matched to all 4.
+                # (this is assuming all their skymaps all overlap).
+                # The matched events should be sorted by time, so if we've already matched
+                # this new event to a group then we should keep it and move this matched event
+                # into it.
+                log.warning("Multiple Coincidence groups detected!")
+                msg = f"Merging {matched_event.coincidence.db_id}"
+                msg += " into {db_event.coincidence.db_id}"
+                log.warning(msg)
+                # Now we have a problem because there might be other events in the second
+                # group which weren't matched to this new notice!
+                # So we need to query for them and change their group too.
+                query = session.query(alert_db.Event)
+                query = query.filter(alert_db.Event.coincidence == matched_event.coincidence)
+                query = query.filter(alert_db.Event != matched_event)
+                grouped_events = query.all()
+                # Now replace the groups for these events
+                log.debug(f"Backfilling Coincidence group {db_event.coincidence.db_id}")
+                matched_event.coincidence = db_event.coincidence
+                for grouped_event in grouped_events:
+                    log.debug(f"Backfilling secondary Event {db_event.name}")
+                    grouped_event.coincidence = db_event.coincidence
                     # This will leave an empty Coincidence row, which is a bit awkward,
                     # but without some many-to-many option of Events being part of multiple groups
                     # there's no easier option.
@@ -441,7 +442,9 @@ def add_targets_to_database(notice, time=None, log=None):
         return [target.db_id for target in db_targets]
 
 
-def handle_notice(notice, coincident_time_window=10, send_messages=False, log=None, time=None):
+def handle_notice(  # noqa: PLR0912 PLR0915
+    notice, coincident_time_window=10, send_messages=False, log=None, time=None
+):
     """Handle a new transient notice.
 
     Parameters

@@ -6,6 +6,7 @@ from gtecs.alert.coincidence import find_coincident_events
 
 
 def run(time_window=10, skymap_contour=0.95):
+    """Run the coincidence search."""
     with db.session_manager() as session:
         # Get all GRB events from the database
         db_events = session.query(db.Event).filter(db.Event.type == "GRB").all()
@@ -87,5 +88,5 @@ def run(time_window=10, skymap_contour=0.95):
 
 
 def main():
-    """Main entry point for the script."""
+    """Run the script."""
     run()

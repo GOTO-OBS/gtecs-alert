@@ -117,7 +117,7 @@ class SentinelDaemon(BaseDaemon):
                     pygcn._ingest_packet(vo_socket, params.LOCAL_IVO, handler, self.log)
             except socket.timeout:
                 self.log.warning("Socket timed out")
-            except socket.error:
+            except OSError:
                 if self.running:
                     # It's only a problem if we're not the one shutting the socket
                     self.log.warning("Socket error")
@@ -152,12 +152,12 @@ class SentinelDaemon(BaseDaemon):
             # Close the socket nicely
             try:
                 vo_socket.shutdown(socket.SHUT_RDWR)
-            except socket.error:
+            except OSError:
                 self.log.error("Could not shut down socket")
                 self.log.debug("", exc_info=True)
             try:
                 vo_socket.close()
-            except socket.error:
+            except OSError:
                 self.log.error("Could not close socket")
                 self.log.debug("", exc_info=True)
             else:
@@ -165,7 +165,7 @@ class SentinelDaemon(BaseDaemon):
 
         self.log.info("Alert listener thread stopped")
 
-    def _kafka_listener_thread(
+    def _kafka_listener_thread(  # noqa: PLR0912 PLR0915
         self,
         user,
         password,
@@ -246,7 +246,7 @@ class SentinelDaemon(BaseDaemon):
                     user=user,
                     password=password,
                     method=SASLMethod.OAUTHBEARER,
-                    token_endpoint="https://auth.gcn.nasa.gov/oauth2/token",
+                    token_endpoint="https://auth.gcn.nasa.gov/oauth2/token",  # noqa: S106
                 )
             group_id = auth.username + "-" + group_id
             if backdate:
@@ -271,7 +271,7 @@ class SentinelDaemon(BaseDaemon):
                     url = broker_url + "gcn.heartbeat"
                 stream = Stream(auth=auth, start_at=StartPosition.LATEST, until_eos=True)
                 consumer = stream.open(url, mode="r", group_id=group_id)
-                for payload, metadata in consumer.read_raw(metadata=True, autocommit=True):
+                for _payload, metadata in consumer.read_raw(metadata=True, autocommit=True):
                     if "heartbeat" in metadata.topic:
                         break
             else:
@@ -389,7 +389,7 @@ class SentinelDaemon(BaseDaemon):
                     self.received_notices += 1
                     notice = self.notice_queue.pop(0)
                     self.latest_notice = notice
-                    self.log.debug("Processing new notice: {}".format(notice.ivorn))
+                    self.log.debug(f"Processing new notice: {notice.ivorn}")
                 except Exception:
                     self.log.error("Error getting notice from queue")
                     self.log.debug("", exc_info=True)
@@ -444,7 +444,7 @@ class SentinelDaemon(BaseDaemon):
                     if notice.source == "Fermi" and not notice.ivorn.endswith("_new_skymap"):
                         try:
                             # Check if the URL was valid
-                            urlopen(notice.skymap_url, timeout=5)
+                            urlopen(notice.skymap_url, timeout=5)  # noqa: S310
                         except (URLError, socket.timeout):
                             # The skymap hasn't been uploaded yet
                             self.log.debug("Starting Fermi skymap listener thread")
@@ -468,7 +468,7 @@ class SentinelDaemon(BaseDaemon):
 
     def _gwskynet_thread(self, notice, timeout=600):
         """Listen for the GWSkyNet scores for LVC notices."""
-        self.log.info("{} GWSkyNet listener thread started".format(notice.event_name))
+        self.log.info(f"{notice.event_name} GWSkyNet listener thread started")
 
         try:
             start_time = time.time()
@@ -487,29 +487,29 @@ class SentinelDaemon(BaseDaemon):
                     # no score file yet, sleep for 30s
                     time.sleep(30)
                 if time.time() - start_time > timeout:
-                    msg = "{} GWSkyNet listener thread timed out".format(notice.event_name)
+                    msg = f"{notice.event_name} GWSkyNet listener thread timed out"
                     self.log.warning(msg)
                     # send_slack_msg(msg)  # This isn't worth a Slack message
                     timed_out = True
 
             if found_gwskynet:
-                self.log.info("{} GWSkyNet listener thread successful".format(notice.event_name))
-                send_slack_msg("Re-ingesting LVC notice {}".format(notice.event_name))
+                self.log.info(f"{notice.event_name} GWSkyNet listener thread successful")
+                send_slack_msg(f"Re-ingesting LVC notice {notice.event_name}")
                 self.notice_queue.append(notice)
-                self.log.info("{} GWSkyNet listener thread finished".format(notice.event_name))
+                self.log.info(f"{notice.event_name} GWSkyNet listener thread finished")
             else:
                 # Thread was shutdown before we found the score file, or timed out
-                self.log.warning("{} GWSkyNet listener thread aborted".format(notice.event_name))
+                self.log.warning(f"{notice.event_name} GWSkyNet listener thread aborted")
 
         except Exception as err:
-            self.log.exception("Error in {} GWSkyNet listener thread".format(notice.event_name))
-            msg = "Sentinel reports ERROR in {} GWSkyNet listener thread".format(notice.event_name)
+            self.log.exception(f"Error in {notice.event_name} GWSkyNet listener thread")
+            msg = f"Sentinel reports ERROR in {notice.event_name} GWSkyNet listener thread"
             msg += f' ("{err.__class__.__name__}: {err}")'
             send_slack_msg(msg)
 
     def _fermi_skymap_thread(self, notice, timeout=600):
         """Listen for the official skymap for Fermi notices."""
-        self.log.info("{} skymap listener thread started".format(notice.event_name))
+        self.log.info(f"{notice.event_name} skymap listener thread started")
 
         try:
             start_time = time.time()
@@ -517,7 +517,7 @@ class SentinelDaemon(BaseDaemon):
             timed_out = False
             while self.running and not found_skymap and not timed_out:
                 try:
-                    urlopen(notice.skymap_url, timeout=5)
+                    urlopen(notice.skymap_url, timeout=5)  # noqa: S310
                     notice = Notice.from_payload(notice.payload)
                     notice.ivorn = notice.ivorn + "_new_skymap"  # create a new ivorn for the DB
                     found_skymap = True
@@ -525,22 +525,22 @@ class SentinelDaemon(BaseDaemon):
                     # if the link is not working yet, sleep for 30s
                     time.sleep(30)
                 if time.time() - start_time > timeout:
-                    msg = "{} skymap listener thread timed out".format(notice.event_name)
+                    msg = f"{notice.event_name} skymap listener thread timed out"
                     self.log.warning(msg)
                     send_slack_msg(msg)
                     timed_out = True
 
             if found_skymap:
-                send_slack_msg("Re-ingesting Fermi notice {}".format(notice.event_name))
+                send_slack_msg(f"Re-ingesting Fermi notice {notice.event_name}")
                 self.notice_queue.append(notice)
-                self.log.info("{} skymap listener thread finished".format(notice.event_name))
+                self.log.info(f"{notice.event_name} skymap listener thread finished")
             else:
                 # Thread was shutdown before we found the skymap, or timed out
-                self.log.warning("{} skymap listener thread aborted".format(notice.event_name))
+                self.log.warning(f"{notice.event_name} skymap listener thread aborted")
 
         except Exception as err:
-            self.log.exception("Error in {} skymap listener thread".format(notice.event_name))
-            msg = "Sentinel reports ERROR in {} skymap listener thread".format(notice.event_name)
+            self.log.exception(f"Error in {notice.event_name} skymap listener thread")
+            msg = f"Sentinel reports ERROR in {notice.event_name} skymap listener thread"
             msg += f' ("{err.__class__.__name__}: {err}")'
             send_slack_msg(msg)
 
@@ -582,7 +582,7 @@ class SentinelDaemon(BaseDaemon):
         return queue_length
 
 
-def query(command, args):
+def query(command, args):  # noqa: PLR0911 PLR0912 PLR0915
     """Process a query."""
     # Primary control commands
     if command == "run":
@@ -617,7 +617,7 @@ def query(command, args):
                 # so both are normal ways to stop.
                 print("Interrupt detected, shutting down")
             finally:
-                try:
+                try:  # noqa: SIM105
                     daemon.shutdown()
                 except UnboundLocalError:
                     # class was never created
@@ -803,7 +803,7 @@ def query(command, args):
 
 
 def main():
-    """Main entry point for the script."""
+    """Get command line arguments and run the script."""
     if len(sys.argv) > 1:
         command, *args = sys.argv[1:]
     else:

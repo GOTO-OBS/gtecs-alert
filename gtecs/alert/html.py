@@ -2,6 +2,7 @@
 
 import csv
 import os
+import warnings
 from collections import OrderedDict
 
 import astropy.units as u
@@ -27,9 +28,7 @@ def parse(df, ntrigs=20):
     df["date"] = pd.to_datetime(df["date"])
     df = df.sort_values("date", ascending=False)
     df = df[:ntrigs]
-    df["trigger"] = df["trigger"].apply(
-        lambda x: '<a href="{trigger}.html">{trigger}</a>'.format(trigger=x)
-    )
+    df["trigger"] = df["trigger"].apply(lambda x: f'<a href="{x}.html">{x}</a>')
     return df
 
 
@@ -100,12 +99,10 @@ def create_graphs(file_path, notice, site_data, fov=30):
     plots_path = os.path.join(file_path, "airmass_plots")
     if not os.path.exists(plots_path):
         os.mkdir(plots_path)
-    plt.savefig(os.path.join(plots_path, "{}_AIRMASS.png".format(notice.event_name)))
+    plt.savefig(os.path.join(plots_path, f"{notice.event_name}_AIRMASS.png"))
     plt.clf()
 
     # Plot finder chart
-    import warnings
-
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         target = FixedTarget(coord=notice.position)
@@ -114,7 +111,7 @@ def create_graphs(file_path, notice, site_data, fov=30):
     finder_path = os.path.join(file_path, "finder_charts")
     if not os.path.exists(finder_path):
         os.mkdir(finder_path)
-    plt.savefig(os.path.join(finder_path, "{}_FINDER.png".format(notice.event_name)))
+    plt.savefig(os.path.join(finder_path, f"{notice.event_name}_FINDER.png"))
     plt.clf()
 
 
@@ -122,24 +119,24 @@ def write_html(file_path, notice, site_data):
     """Write the HTML page."""
     site_name = site_data["observer"].name
 
-    html_file = "{}.html".format(notice.event_name)
+    html_file = f"{notice.event_name}.html"
     html_path = os.path.join(file_path, html_file)
     with open(html_path, "w") as f:
-        title = "New transient for {} from {} notice".format(site_name, notice.type)
-        f.write('<!DOCTYPE html><html lang="en"><head>{}</head><body>'.format(title))
+        title = f"New transient for {site_name} from {notice.type} notice"
+        f.write(f'<!DOCTYPE html><html lang="en"><head>{title}</head><body>')
 
-        page = "{}.{}".format(notice.event_id, notice.source.lower())
-        f.write("<p>https://gcn.gsfc.nasa.gov/other/{}</p>".format(page))
-        f.write("<p>Event ID:  {}</p>".format(notice.event_id))
+        page = f"{notice.event_id}.{notice.source.lower()}"
+        f.write(f"<p>https://gcn.gsfc.nasa.gov/other/{page}</p>")
+        f.write(f"<p>Event ID:  {notice.event_id}</p>")
 
         # Write event time
         event_time = notice.event_time
-        f.write("<p>Time of event (UTC): {}</p>".format(event_time))
+        f.write(f"<p>Time of event (UTC): {event_time}</p>")
 
         # Write event coords
-        f.write("<p>RA:  {:.3f} degrees</p>".format(notice.position.ra.deg))
-        f.write("<p>DEC: {:.3f} degrees</p>".format(notice.position.dec.deg))
-        f.write("<p>RA, DEC Error:   {:.3f}</p>".format(notice.position_error.deg))
+        f.write(f"<p>RA:  {notice.position.ra.deg:.3f} degrees</p>")
+        f.write(f"<p>DEC: {notice.position.dec.deg:.3f} degrees</p>")
+        f.write(f"<p>RA, DEC Error:   {notice.position_error.deg:.3f}</p>")
 
         # Write obs details
         f.write("<p>Observation Details: Time in UTC</p>")
@@ -151,27 +148,27 @@ def write_html(file_path, notice, site_data):
         sun_rise = site_data["sun_rise"].iso
         observation_start = site_data["observation_start"].iso
         observation_end = site_data["observation_end"].iso
-        f.write("<p>Target Rise: {}</p>".format(target_rise))
-        f.write("<p>Target Set:  {}</p>".format(target_set))
-        f.write("<p>Start of night:  {}</p>".format(sun_set))
-        f.write("<p>End of night:    {}</p>".format(sun_rise))
-        f.write("<p>Observations Start:   {}</p>".format(observation_start))
-        f.write("<p>Observations End:  {}</p>".format(observation_end))
+        f.write(f"<p>Target Rise: {target_rise}</p>")
+        f.write(f"<p>Target Set:  {target_set}</p>")
+        f.write(f"<p>Start of night:  {sun_set}</p>")
+        f.write(f"<p>End of night:    {sun_rise}</p>")
+        f.write(f"<p>Observations Start:   {observation_start}</p>")
+        f.write(f"<p>Observations End:  {observation_end}</p>")
 
         # Write galactic details
         galactic_center = SkyCoord(l=0, b=0, unit="deg,deg", frame="galactic")
         gal_dist = notice.position.galactic.separation(galactic_center).value
         gal_lat = notice.position.galactic.b.value
-        f.write("<p>Galactic Distance:   {:.3f} degrees</p>".format(gal_dist))
-        f.write("<p>Galactic Lat:    {:.3f} degrees</p>".format(gal_lat))
+        f.write(f"<p>Galactic Distance:   {gal_dist:.3f} degrees</p>")
+        f.write(f"<p>Galactic Lat:    {gal_lat:.3f} degrees</p>")
 
         # Write obs check
         near_moon = not site_data["moon_observable"]
-        f.write("<p>Target within 5 degrees of the moon? {}</p>".format(near_moon))
+        f.write(f"<p>Target within 5 degrees of the moon? {near_moon}</p>")
 
         # Write links to plots
-        f.write("<img src=finder_charts/{}_FINDER.png>".format(notice.event_name))
-        f.write("<img src=airmass_plots/{}_AIRMASS.png>".format(notice.event_name))
+        f.write(f"<img src=finder_charts/{notice.event_name}_FINDER.png>")
+        f.write(f"<img src=airmass_plots/{notice.event_name}_AIRMASS.png>")
         f.write("</body></html>")
 
 
@@ -186,7 +183,7 @@ def write_topten(csv_path, topten_path):
 
     with open(topten_path, "w") as f:
         f.write('<!DOCTYPE html><html lang="en"><head>Recent Events</head><body>')
-        f.write("<p>{}</p>".format(html_table))
+        f.write(f"<p>{html_table}</p>")
 
 
 def create_webpages(notice, obs_data, site_name, web_path):
@@ -197,7 +194,7 @@ def create_webpages(notice, obs_data, site_name, web_path):
     write_csv(os.path.join(web_path, "master.csv"), notice, obs_data)
 
     # Find file paths
-    web_directory = "{}_transients".format(site_name)
+    web_directory = f"{site_name}_transients"
     file_path = os.path.join(web_path, web_directory)
     if not os.path.exists(file_path):
         os.mkdir(file_path)

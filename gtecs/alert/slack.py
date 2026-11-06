@@ -27,8 +27,8 @@ def send_slack_msg(text, channel=None, *args, **kwargs):
     channel : string, optional
         The channel to post the message to.
         If None, defaults to `params.SLACK_DEFAULT_CHANNEL`.
-
-    Other parameters are passed to `gtecs.common.slack.send_message`.
+    *args, **kwargs:
+        Additional arguments are passed to `gtecs.common.slack.send_message`.
 
     """
     if channel is None:
@@ -41,7 +41,7 @@ def send_slack_msg(text, channel=None, *args, **kwargs):
         print("Slack Message:", text)
 
 
-def send_notice_report(notice, time=None):
+def send_notice_report(notice, time=None):  # noqa: PLR0912 PLR0915
     """Send a message to Slack with the notice details and skymap."""
     if time is None:
         time = Time.now()
@@ -91,12 +91,13 @@ def send_notice_report(notice, time=None):
                 else:
                     waits = cadence["wait_hours"]
                 waits = [f"{waits[i % len(waits)]}h" for i in range(cadence["num_todo"] - 1)]
-                if len(waits) > 3:
-                    # limit to showing 3 observations
-                    waits = "/".join(waits[:3]) + "/..."
-                else:
-                    waits = "/".join(waits)
-                msg += f", delay{'s' if cadence['num_todo'] > 2 else ''} of {waits}"
+                # limit to showing 3 observations
+                limit = 3
+                waits_str = "/".join(waits[:limit])
+                if len(waits) > limit:
+                    waits_str += "/..."
+                msg += f", delay{'s' if cadence['num_todo'] > 2 else ''}"  # noqa: PLR2004
+                msg += f" of {waits_str}"
             msg += f", valid for {notice.strategy_dict['valid_hours']}h"
             if i != len(cadences) - 1:
                 msg += "; then "
@@ -140,7 +141,8 @@ def send_notice_report(notice, time=None):
         )
 
         # For small areas, add a marker
-        if notice.position and notice.skymap.get_contour_area(0.9) < 10:
+        small_area_threshold = 10  # sq deg
+        if notice.position and notice.skymap.get_contour_area(0.9) < small_area_threshold:
             axes.scatter(
                 notice.position.ra.value,
                 notice.position.dec.value,
@@ -172,7 +174,8 @@ def send_notice_report(notice, time=None):
             va="bottom",
             transform=axes.transAxes,
         )
-        if notice.skymap.get_contour_area(0.9) < 10:
+        small_area_threshold = 10  # sq deg
+        if notice.skymap.get_contour_area(0.9) < small_area_threshold:
             text = f"50% area: {notice.skymap.get_contour_area(0.5):.2f} deg²\n"
             text += f"90% area: {notice.skymap.get_contour_area(0.9):.2f} deg²"
         else:
@@ -226,7 +229,7 @@ def get_slack_channel(notice):
             prev_notice = GWNotice.from_gracedb(notice.event_id, n - 1)
             prev_notice.get_skymap()
             return get_slack_channel(prev_notice)
-        except Exception:
+        except Exception:  # noqa: S110
             # Fall back to the other options
             pass  # TODO Should be raise, or at least some logged warning...
     elif notice.strategy == "IGNORE" and params.SLACK_IGNORED_CHANNEL is not None:
@@ -244,7 +247,7 @@ def get_slack_channel(notice):
         return params.SLACK_DEFAULT_CHANNEL
 
 
-def send_observing_report(notice, time=None):
+def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
     """Send a message to Slack with details of the observing details and visibility."""
     if time is None:
         time = Time.now()
@@ -444,7 +447,7 @@ def send_observing_report(notice, time=None):
             fraction=0.02,
             pad=0.05,
             # label='Tile contained probability',
-            format=lambda x, _: f"{x:.1%}" if max(grid.probs) < 0.1 else f"{x:.0%}",
+            format=lambda x, _: f"{x:.1%}" if max(grid.probs) < 0.1 else f"{x:.0%}",  # noqa: PLR2004
         )
 
         # Add contours

@@ -17,10 +17,10 @@ def get_skymap(log):
     log.info("It should look something like")
     log.info("https://gracedb.ligo.org/api/superevents/<XXXXXX>/files/bayestar.fits.gz")
     skymap_url = input("Please enter the url: ")
-    log.debug('User entered "{}"'.format(skymap_url))
+    log.debug(f'User entered "{skymap_url}"')
 
     # Create a GOTO-tile SkyMap instance
-    log.info("Creating GOTO-tile SkyMap from url {}".format(skymap_url))
+    log.info(f"Creating GOTO-tile SkyMap from url {skymap_url}")
     try:
         skymap = SkyMap.from_fits(skymap_url)
         skymap.regrade(128)
@@ -41,26 +41,26 @@ def get_skymap(log):
                 skymap_path = input("Please enter the path: ")
             except KeyboardInterrupt:
                 sys.exit()
-            log.debug('User entered "{}"'.format(skymap_path))
+            log.debug(f'User entered "{skymap_path}"')
 
-        log.info("Creating GOTO-tile SkyMap from path {}".format(skymap_path))
+        log.info(f"Creating GOTO-tile SkyMap from path {skymap_path}")
         skymap = SkyMap.from_fits(skymap_path)
         skymap.regrade(128)
         skymap.path = skymap_path
         return skymap
 
 
-def get_tile_table(skymap, log):
+def get_tile_table(skymap, log, prob_cutoff=0.01):
     """Apply the skymap to a grid and get the masked table back."""
     with db.session_manager() as session:
         # Get the current grid
         db_grid = db.get_current_grid(session)
-        log.info("Found database grid {}".format(db_grid))
+        log.info(f"Found database grid {db_grid}")
 
         # Create a SkyGrid from the database Grid
         grid = db_grid.skygrid
         grid.db_id = db_grid.db_id  # store on the SkyGrid class
-        log.info("Created grid {}".format(grid))
+        log.info(f"Created grid {grid}")
 
     # Apply the sky map to the grid
     grid.apply_skymap(skymap)
@@ -70,7 +70,7 @@ def get_tile_table(skymap, log):
     table.sort("prob", reverse=True)
 
     # Mask the table based on tile probs (just using some default strategy)
-    mask = table["prob"] > 0.01
+    mask = table["prob"] > prob_cutoff
     masked_table = table[mask][:50]
 
     # Print the table rows
@@ -173,7 +173,7 @@ def add_to_db(grid, tile_table, log):
             log.info(f"Created Target: {db_target}")
 
         # Add everything to the database
-        log.info("Adding {} Targets to the database".format(len(db_targets)))
+        log.info(f"Adding {len(db_targets)} Targets to the database")
         db.insert_items(session, db_targets)
 
         # Commit changes
@@ -225,7 +225,7 @@ def run():
 
 
 def main():
-    """Main entry point for the script."""
+    """Run the script."""
     pid = get_pid("backstop")
     if pid:
         print(f"ERROR: Script is already running (PID={pid})")
