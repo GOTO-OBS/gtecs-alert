@@ -1,17 +1,19 @@
 """Prepare a blank alert database."""
 
+from __future__ import annotations
+
 import argparse
 import getpass
 import sys
 
-from psycopg2.errors import ForeignKeyViolation
+from psycopg2.errors import ForeignKeyViolation  # ty: ignore[missing-module-member]
 from sqlalchemy import text
 
 from gtecs.alert import database as db
 from gtecs.alert.database import Base
 
 
-def check_database_connection():
+def check_database_connection() -> bool:
     """Check if we can connect to the database."""
     try:
         with db.session_manager() as session:
@@ -19,11 +21,10 @@ def check_database_connection():
             session.execute(text("SELECT 1")).fetchone()
             return True
     except Exception:
-        raise
         return False
 
 
-def check_schema_exists(schema_name):
+def check_schema_exists(schema_name: str) -> bool:
     """Check if the specified schema exists within the database."""
     try:
         with db.session_manager() as session:
@@ -39,7 +40,7 @@ def check_schema_exists(schema_name):
         return False
 
 
-def check_tables_exist(schema_name, base):
+def check_tables_exist(schema_name: str, base: type[Base]) -> tuple[bool, set[str]]:
     """Check if all expected tables exist in the specified schema."""
     # Get expected table names from SQLAlchemy metadata
     expected_tables = {
@@ -64,7 +65,7 @@ def check_tables_exist(schema_name, base):
         return False, expected_tables
 
 
-def check_database_empty(schema_name, base):
+def check_database_empty(schema_name: str, base: type[Base]) -> bool:
     """Check if the database is empty (no data in any tables in the specified schema)."""
     try:
         with db.session_manager() as session:
@@ -81,7 +82,7 @@ def check_database_empty(schema_name, base):
         return False
 
 
-def clear_database(schema_name, base, verbose=False):  # noqa: PLR0912
+def clear_database(schema_name: str, base: type[Base], verbose: bool = False) -> None:  # noqa: PLR0912
     """Clear all data from tables in the specified schema while preserving structure."""
     # Get table names from metadata in reverse dependency order
     # We need to delete in reverse order to avoid foreign key constraint issues
@@ -153,7 +154,7 @@ def clear_database(schema_name, base, verbose=False):  # noqa: PLR0912
         sys.exit(1)
 
 
-def run(overwrite=False, verbose=False):  # noqa: PLR0912
+def run(overwrite: bool = False, verbose: bool = False) -> None:  # noqa: PLR0912
     """Create and fill the database."""
     # Check if we can connect to the gtecs database
     if not check_database_connection():
@@ -211,7 +212,7 @@ def run(overwrite=False, verbose=False):  # noqa: PLR0912
         print("Database is empty.")
 
 
-def main():
+def main() -> None:
     """Get command line arguments and run the script."""
     description = """Setup the sentinel alert database.
 

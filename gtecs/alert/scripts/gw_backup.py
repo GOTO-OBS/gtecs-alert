@@ -1,16 +1,21 @@
 """A backup script for processing gravitational-wave events."""
 
+from __future__ import annotations
+
 import sys
+from logging import Logger
 
 from astropy import units as u
+from astropy.table import QTable
 from astropy.time import Time
+from gototile.grid import SkyGrid
 from gototile.skymap import SkyMap
 from gtecs.common import logging
 from gtecs.common.system import get_pid, make_pid_file
 from gtecs.obs import database as db
 
 
-def get_skymap(log):
+def get_skymap(log: Logger) -> tuple[SkyMap, str]:
     """Try and get the LVC sky map."""
     # Ask the user for the skymap URL
     log.info("Please enter a url to the location where the skymap can be found.")
@@ -25,8 +30,7 @@ def get_skymap(log):
         skymap = SkyMap.from_fits(skymap_url)
         skymap.regrade(128)
         log.info(f"Skymap loaded: {skymap}")
-        skymap.path = skymap_url
-        return skymap
+        return skymap, skymap_url
     except Exception:
         log.error("Failed to create SkyMap", exc_info=True)
 
@@ -46,11 +50,12 @@ def get_skymap(log):
         log.info(f"Creating GOTO-tile SkyMap from path {skymap_path}")
         skymap = SkyMap.from_fits(skymap_path)
         skymap.regrade(128)
-        skymap.path = skymap_path
-        return skymap
+        return skymap, skymap_path
 
 
-def get_tile_table(skymap, log, prob_cutoff=0.01):
+def get_tile_table(
+    skymap: SkyMap, log: Logger, prob_cutoff: float = 0.01
+) -> tuple[QTable, SkyGrid]:
     """Apply the skymap to a grid and get the masked table back."""
     with db.session_manager() as session:
         # Get the current grid
@@ -59,7 +64,6 @@ def get_tile_table(skymap, log, prob_cutoff=0.01):
 
         # Create a SkyGrid from the database Grid
         grid = db_grid.skygrid
-        grid.db_id = db_grid.db_id  # store on the SkyGrid class
         log.info(f"Created grid {grid}")
 
     # Apply the sky map to the grid
@@ -86,7 +90,7 @@ def get_tile_table(skymap, log, prob_cutoff=0.01):
     return masked_table, grid
 
 
-def add_to_db(grid, tile_table, log):
+def add_to_db(grid: SkyGrid, tile_table: QTable, log: Logger) -> None:
     """Add the skymap tiles to the database."""
     now = Time.now()
     with db.session_manager() as session:
@@ -110,9 +114,9 @@ def add_to_db(grid, tile_table, log):
         # Create Survey and add it to the database
         db_survey = db.Survey(
             name=event_name,
-            skymap=grid.skymap.path,
+            skymap=grid.skymap,
         )
-        db_survey.event = db_event
+        db_event.surveys = [db_survey]  # can't do db_survey.event = db_event since it's read-only
         log.info(f"Created Survey: {db_survey}")
 
         # Get the current grid
@@ -187,7 +191,7 @@ def add_to_db(grid, tile_table, log):
             raise
 
 
-def run():
+def run() -> None:
     """Run backup functions."""
     log = logging.get_logger("backstop")
     log.info("~~~~~~~~~~~~~~~~~~~~~~~~~")
@@ -196,7 +200,7 @@ def run():
     log.info("~~~~~~~~~~~~~~~~~~~~~~~~~")
     log.info("1) Fetching the event skymap...")
     try:
-        skymap = get_skymap(log)
+        skymap, skymap_path = get_skymap(log)
     except Exception:
         log.error("FATAL: Failed to create skymap", exc_info=True)
         log.error("Cannot continue, please report this to the #ops GOTO Slack channel")
@@ -224,7 +228,7 @@ def run():
     log.info("Done")
 
 
-def main():
+def main() -> None:
     """Run the script."""
     pid = get_pid("backstop")
     if pid:

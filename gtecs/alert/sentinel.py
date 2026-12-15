@@ -1,5 +1,7 @@
 """Class for listening for transient alert notices."""
 
+from __future__ import annotations
+
 import itertools
 import os
 import socket
@@ -7,6 +9,7 @@ import sys
 import threading
 import time
 import traceback
+from typing import Callable
 from urllib.error import URLError
 from urllib.request import urlopen
 
@@ -27,10 +30,11 @@ from gtecs.common.systemd import (
 )
 from hop.auth import Auth, SASLMethod
 from hop.io import StartPosition, Stream
+from Pyro4.errors import CommunicationError
 
 from . import params
 from .handler import already_in_database, handle_notice
-from .notices import Notice
+from .notices import FermiNotice, GWNotice, Notice
 from .slack import send_slack_msg
 
 
@@ -40,21 +44,21 @@ class SentinelDaemon(BaseDaemon):
 
     name = "sentinel"
 
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize the sentinel daemon."""
         super().__init__()
 
         # Sentinel properties
         self.latest_message_time = time.time()
-        self.notice_queue = []
-        self.latest_notice = None
+        self.notice_queue: list[Notice] = []
+        self.latest_notice: Notice | None = None
         self.received_notices = 0
         self.processed_notices = 0
         self.ignored_roles = ["utility"]
         if not params.PROCESS_TEST_NOTICES:  # TODO: could be an off/on switch?
             self.ignored_roles.append("test")
 
-    def run(self, host, port, timeout=5):
+    def run(self, host: str, port: int, timeout: float = 5) -> None:
         """Run the sentinel as a Pyro daemon."""
         # Start listener and handler threads
         listener_mode = "KAFKA"  # TODO: params (or have both?)
@@ -93,7 +97,7 @@ class SentinelDaemon(BaseDaemon):
         time.sleep(1.0)
 
     # Internal threads
-    def _socket_listener_thread(self):
+    def _socket_listener_thread(self) -> None:
         """Connect to a VOEvent Transport Protocol server and listen for VOEvents.
 
         Based on PyGCN's listen function:
@@ -103,7 +107,7 @@ class SentinelDaemon(BaseDaemon):
         self.log.info("Alert listener thread started")
 
         # Define basic handler function to create a Notice instance and add it to the queue
-        def _handler(payload, _root):
+        def _handler(payload: bytes, _root: object) -> None:
             self.latest_message_time = time.time()
             notice = Notice.from_payload(payload)
             self.notice_queue.append(notice)
@@ -111,7 +115,7 @@ class SentinelDaemon(BaseDaemon):
         # Create a simple listen function, based on PyGCN's listen()
         # We have our own version here so we can have it in a thread with our own loop,
         # monitor if it's alive and close the socket when we shutdown
-        def _listen(vo_socket, handler):
+        def _listen(vo_socket: socket.socket, handler: Callable[[bytes, object], None]) -> None:
             try:
                 while True:
                     pygcn._ingest_packet(vo_socket, params.LOCAL_IVO, handler, self.log)
@@ -167,12 +171,12 @@ class SentinelDaemon(BaseDaemon):
 
     def _kafka_listener_thread(  # noqa: PLR0912 PLR0915
         self,
-        user,
-        password,
-        broker="SCIMMA",
-        group_id=None,
-        backdate=False,
-    ):
+        user: str,
+        password: str,
+        broker: str = "SCIMMA",
+        group_id: str | None = None,
+        backdate: bool = False,
+    ) -> None:
         """Connect to a Kafka server via SCiMMA HOPSKOTCH and listen for notices.
 
         This uses the Hop client (https://github.com/scimma/hop-client) which is built around
@@ -346,7 +350,7 @@ class SentinelDaemon(BaseDaemon):
 
         self.log.info("Alert listener thread stopped")
 
-    def _kafka_heartbeat_thread(self, timeout=60):
+    def _kafka_heartbeat_thread(self, timeout: float = 60) -> None:
         """Monitor the latest message timestamp to check if we're still connected."""
         self.log.info("Heartbeat thread started")
 
@@ -378,7 +382,7 @@ class SentinelDaemon(BaseDaemon):
 
         self.log.info("Heartbeat thread stopped")
 
-    def _handler_thread(self):
+    def _handler_thread(self) -> None:  # noqa: PLR0915
         """Monitor the notice queue and handle any new notices."""
         self.log.info("Alert handler thread started")
 
@@ -422,11 +426,12 @@ class SentinelDaemon(BaseDaemon):
                     # (which also filters out RETRACTIONs) and has no GWSkyNet scores yet.
                     # It's also only valid for BAYESTAR skymaps (for now).
                     if (
-                        notice.source == "LVC"
+                        isinstance(notice, GWNotice)
                         and not notice.ivorn.endswith("_gwskynet")
                         and notice.strategy == "IGNORE"
                         and notice.gwskynet is None
                         and notice.skymap is not None  # it should always be there by now?
+                        and notice.skymap.header is not None
                         and "creator" in notice.skymap.header
                         and notice.skymap.header["creator"].lower() == "bayestar"
                     ):
@@ -441,7 +446,9 @@ class SentinelDaemon(BaseDaemon):
                         t.start()
 
                     # Start a followup thread to wait for the skymap of Fermi notices
-                    if notice.source == "Fermi" and not notice.ivorn.endswith("_new_skymap"):
+                    if isinstance(notice, FermiNotice) and not notice.ivorn.endswith("_new_skymap"):
+                        if notice.skymap_url is None:
+                            raise ValueError("Fermi notice has no skymap URL")
                         try:
                             # Check if the URL was valid
                             urlopen(notice.skymap_url, timeout=5)  # noqa: S310
@@ -466,7 +473,7 @@ class SentinelDaemon(BaseDaemon):
 
         self.log.info("Alert handler thread stopped")
 
-    def _gwskynet_thread(self, notice, timeout=600):
+    def _gwskynet_thread(self, notice: GWNotice, timeout: float = 600) -> None:
         """Listen for the GWSkyNet scores for LVC notices."""
         self.log.info(f"{notice.event_name} GWSkyNet listener thread started")
 
@@ -507,9 +514,13 @@ class SentinelDaemon(BaseDaemon):
             msg += f' ("{err.__class__.__name__}: {err}")'
             send_slack_msg(msg)
 
-    def _fermi_skymap_thread(self, notice, timeout=600):
+    def _fermi_skymap_thread(self, notice: Notice, timeout: float = 600) -> None:
         """Listen for the official skymap for Fermi notices."""
         self.log.info(f"{notice.event_name} skymap listener thread started")
+        skymap_url = notice.skymap_url
+        if skymap_url is None:
+            self.log.warning(f"{notice.event_name} has no skymap URL, skipping")
+            return
 
         try:
             start_time = time.time()
@@ -517,7 +528,7 @@ class SentinelDaemon(BaseDaemon):
             timed_out = False
             while self.running and not found_skymap and not timed_out:
                 try:
-                    urlopen(notice.skymap_url, timeout=5)  # noqa: S310
+                    urlopen(skymap_url, timeout=5)  # noqa: S310
                     notice = Notice.from_payload(notice.payload)
                     notice.ivorn = notice.ivorn + "_new_skymap"  # create a new ivorn for the DB
                     found_skymap = True
@@ -545,36 +556,36 @@ class SentinelDaemon(BaseDaemon):
             send_slack_msg(msg)
 
     # Functions
-    def ingest_from_payload(self, payload):
+    def ingest_from_payload(self, payload: str | bytes) -> str:
         """Ingest a notice payload."""
         notice = Notice.from_payload(payload)
         self.notice_queue.append(notice)
         return f"Notice {notice.ivorn} added to queue"
 
-    def ingest_from_file(self, filepath):
+    def ingest_from_file(self, filepath: str | os.PathLike[str]) -> str:
         """Ingest a notice payload from a file."""
         notice = Notice.from_file(filepath)
         self.notice_queue.append(notice)
         return f"Notice {notice.ivorn} added to queue"
 
-    def ingest_from_url(self, url):
+    def ingest_from_url(self, url: str) -> str:
         """Ingest a notice payload from a url."""
         notice = Notice.from_url(url)
         self.notice_queue.append(notice)
         return f"Notice {notice.ivorn} added to queue"
 
-    def get_kafka_topics(self):
+    def get_kafka_topics(self) -> tuple[list[str], list[str]]:
         """Return a list of subscribed topics."""
         return self.kafka_all_topics, self.kafka_topics
 
-    def get_queue(self):
+    def get_queue(self) -> list[str]:
         """Return the current notice queue."""
         # Note: this is a list of IVORNs, not the full notice objects.
         # The Notice objects are not serializable.
         # We could return raw payloads I guess...
         return [notice.ivorn for notice in self.notice_queue]
 
-    def clear_queue(self):
+    def clear_queue(self) -> int:
         """Clear the current notice queue."""
         queue_length = len(self.notice_queue)
         self.log.info(f"Clearing {queue_length} notices from queue")
@@ -582,7 +593,7 @@ class SentinelDaemon(BaseDaemon):
         return queue_length
 
 
-def query(command, args):  # noqa: PLR0911 PLR0912 PLR0915
+def query(command: str, args: list[str]) -> None:  # noqa: PLR0911 PLR0912 PLR0915
     """Process a query."""
     # Primary control commands
     if command == "run":
@@ -677,7 +688,7 @@ def query(command, args):  # noqa: PLR0911 PLR0912 PLR0915
             with Pyro4.Proxy(params.PYRO_URI) as proxy:
                 proxy.shutdown()
                 print("Sentinel shutdown")
-        except Pyro4.errors.CommunicationError:
+        except CommunicationError:
             print("Sentinel is not running")
         return
 
@@ -802,7 +813,7 @@ def query(command, args):  # noqa: PLR0911 PLR0912 PLR0915
     print("   help                   print these instructions")
 
 
-def main():
+def main() -> None:
     """Get command line arguments and run the script."""
     if len(sys.argv) > 1:
         command, *args = sys.argv[1:]

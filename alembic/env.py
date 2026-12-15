@@ -1,11 +1,15 @@
 """Alembic environment configuration."""
 
+from __future__ import annotations
+
+from collections.abc import MutableMapping
 from logging.config import fileConfig
 
 from alembic_utils.pg_function import PGFunction
 from alembic_utils.pg_trigger import PGTrigger
 from alembic_utils.replaceable_entity import register_entities
 from sqlalchemy import create_engine
+from sqlalchemy.sql.schema import SchemaItem
 
 from alembic import context
 from gtecs.alert import params
@@ -47,13 +51,15 @@ def get_url() -> str:
     return url
 
 
-def include_name(name, type_, parent_names):
+def include_name(name: str | None, type_: str, parent_names: MutableMapping) -> bool:
     """Include only specific object types in autogenerate."""
     # Exclude tracking grants
     return type_ != "grant_table"
 
 
-def include_object(object, name, type_, reflected, compare_to):
+def include_object(
+    object: SchemaItem, name: str | None, type_: str, reflected: bool, compare_to: SchemaItem | None
+) -> bool:
     """Include only specific objects in autogenerate."""
     # Only generate migration operations for alert schema objects
     if hasattr(object, "schema") and object.schema != "alert":

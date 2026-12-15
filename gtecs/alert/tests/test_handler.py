@@ -16,7 +16,7 @@ if __name__ == "__main__":
         for source_dir in importlib.resources.files("gtecs.alert.data.test_notices").iterdir()
         if source_dir.is_dir() and source_dir.name != "__pycache__"
     ]
-    source_dirs = sorted(source_dirs)
+    source_dirs = sorted(source_dirs, key=lambda item: item.name)
     print(f"Found {len(source_dirs)} sources with test notices")
     for source_dir in source_dirs:
         print(" - ", source_dir.name)
@@ -27,7 +27,7 @@ if __name__ == "__main__":
         notice_files = [
             notice_file for notice_file in source_dir.iterdir() if notice_file.is_file()
         ]
-        notice_files = sorted(notice_files)
+        notice_files = sorted(notice_files, key=lambda item: item.name)
         print(f"Found {len(notice_files)} test notices:")
         for notice_file in notice_files:
             print(" - ", notice_file.name)
@@ -35,7 +35,8 @@ if __name__ == "__main__":
         for notice_file in notice_files:
             print("------------")
             print(f"Loading {notice_file}")
-            notice = Notice.from_file(notice_file)
+            with importlib.resources.as_file(notice_file) as filepath:
+                notice = Notice.from_file(filepath)
             print(notice)
 
             if notice.type == "unknown":

@@ -1,21 +1,25 @@
 """Classes to represent transient alert notices."""
 
+from __future__ import annotations
+
 import importlib.resources
 import json
 import os
 import re
-import xml
 from base64 import b64decode
 from collections import Counter
+from typing import Any, TypeVar, cast
 from urllib.error import HTTPError
 from urllib.parse import quote_plus
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+from xml.parsers.expat import ExpatError
 
 import astropy.units as u
 import numpy as np
 import requests
 import xmltodict  # a dependency of hop-client
 from astropy.coordinates import Angle, SkyCoord
+from astropy.table import QTable
 from astropy.time import Time
 from astropy.utils.data import download_file
 from gototile.grid import SkyGrid
@@ -28,7 +32,10 @@ with importlib.resources.files("gtecs.alert.data").joinpath("strategies.json").o
     STRATEGIES = json.load(f)
 
 
-def deserialize(raw_payload):
+NoticeType = TypeVar("NoticeType", bound="Notice")
+
+
+def deserialize(raw_payload: str | bytes) -> AvroBlob | JSONBlob | VOEvent:
     """Deserialize a raw payload to a hop model class.
 
     While hop-client does have a deserialize function, it only works with the messages
@@ -58,7 +65,7 @@ def deserialize(raw_payload):
     # If it's valid JSON it might be a VOEvent, or else a generic JSONBlob
     try:
         return VOEvent.deserialize(raw_payload)
-    except (TypeError, xml.parsers.expat.ExpatError):
+    except (TypeError, ExpatError):
         # Valid JSON, but not a VOEvent
         try:
             return JSONBlob.deserialize(raw_payload)
@@ -70,7 +77,7 @@ def deserialize(raw_payload):
     # If it's not Avro or JSON, try parsing it as an XML VOEvent
     try:
         return VOEvent.load(raw_payload)
-    except xml.parsers.expat.ExpatError:
+    except ExpatError:
         pass
 
     # No valid format found
@@ -94,21 +101,19 @@ class Notice:
         - Notice.from_payload(raw_payload)
     """
 
-    def __init__(self, message):  # noqa: PLR0912 PLR0915
+    def __init__(self, message: AvroBlob | JSONBlob | VOEvent) -> None:  # noqa: PLR0912 PLR0915
         """Initialize a Notice from a hop.models message class."""
         self.creation_time = Time.now()
 
         # Store the message on the class
-        if not isinstance(message, (AvroBlob, JSONBlob, VOEvent)):
-            raise ValueError("Base message should be a hop.models message class")
         self.message = message
         self.payload = self.message.serialize()["content"]
-        if hasattr(message, "content"):
-            self.content = self.message.content
+        if isinstance(self.message, (AvroBlob, JSONBlob)):
+            content = self.message.content
             if isinstance(self.message.content, list):
                 # Avro messages are wrapped in a list for some reason
                 if len(self.message.content) == 1:
-                    self.content = self.message.content[0]
+                    content = self.message.content[0]
                 else:
                     raise ValueError("Multiple contents found for message")
         else:
@@ -117,13 +122,14 @@ class Notice:
                 # The payload is XML, so parse it to a dict
                 payload_dict = xmltodict.parse(self.payload, attr_prefix="")
                 # Remove XML-specific namespaces (taken from hop-client)
-                self.content = {
-                    k: v for k, v in payload_dict["voe:VOEvent"].items() if ":" not in k
-                }
-            except xml.parsers.expat.ExpatError:
+                content = {k: v for k, v in payload_dict["voe:VOEvent"].items() if ":" not in k}
+            except ExpatError:
                 # Older versions of hop-client converted the payload to JSON from XML,
                 # and filtered out XML namespaces as above
-                self.content = json.loads(self.payload)
+                content = json.loads(self.payload)
+        if not isinstance(content, dict):
+            raise ValueError(f"Message content is not a dict: {content}")
+        self.content: dict[str, Any] = content
 
         # Try to parse notice parameters for VOEvents
         if isinstance(self.message, VOEvent):
@@ -137,8 +143,11 @@ class Notice:
             # Top-level params
             if "Param" not in self.content["What"]:
                 # No params (seems unlikely, but I think it's allowed)
-                self.top_params = None
-            elif isinstance(self.content["What"]["Param"], dict):
+                # Even so, I'm actually going to raise an error since allowing top_params to be None
+                # is annoying for typing
+                raise ValueError("VOEvent notice is missing top-level parameters")
+
+            if isinstance(self.content["What"]["Param"], dict):
                 # Only one param
                 self.top_params = {
                     k: v for k, v in self.content["What"]["Param"].items() if k != "name"
@@ -241,6 +250,10 @@ class Notice:
             self.role = "unknown"
             self.time = None
 
+        # Event sources (filled by classmethods)
+        self.url = None
+        self.filepath = None
+
         # Event properties (filled by subclasses)
         self.type = "unknown"  # e.g. INITIAL, OBSERVATION, RETRACTION
         self.event_type = "unknown"  # e.g. GW, GRB, NU
@@ -255,22 +268,22 @@ class Notice:
         self.grid_tiles = None
         self.selected_tiles = None
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Return a string representation of the Notice."""
         return f"{self.__class__.__name__}(ivorn={self.ivorn})"
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         """Check if two Notice objects are equal based on their message content."""
         if not isinstance(other, Notice):
             return NotImplemented
         return self.message == other.message
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         """Return a hash based on the message content."""
         return hash(self.message)
 
     @staticmethod
-    def _get_subclass(message):  # noqa: PLR0911
+    def _get_subclass(message: AvroBlob | JSONBlob | VOEvent) -> Notice:  # noqa: PLR0911
         """Get the correct class of notice by trying each subclass."""
         base_notice = Notice(message)
         try:
@@ -312,22 +325,24 @@ class Notice:
         return base_notice
 
     @classmethod
-    def from_message(cls, message):
+    def from_message(cls: type[NoticeType], message: AvroBlob | JSONBlob | VOEvent) -> NoticeType:
         """Create a Notice (or appropriate subclass) from a hop.models message class."""
         notice = cls._get_subclass(message)
         if cls not in (Notice, notice.__class__):
             raise ValueError(f"Subtype mismatch (`{notice.__class__.__name__}` detected)")
-        return notice
+        return cast(NoticeType, notice)
 
     @classmethod
-    def from_payload(cls, payload):
+    def from_payload(cls: type[NoticeType], payload: str | bytes) -> NoticeType:
         """Create a Notice (or appropriate subclass) from a raw message payload."""
         # We need to try and deserialize the payload to get the correct message model
         message = deserialize(payload)
         return cls.from_message(message)
 
     @classmethod
-    def from_url(cls, url, timeout=5):
+    def from_url(
+        cls: type[NoticeType], url: str | Request, timeout: float | None = 5
+    ) -> NoticeType:
         """Create a Notice (or appropriate subclass) by downloading from the given URL."""
         with urlopen(url, timeout=timeout) as r:  # noqa: S310
             payload = r.read()
@@ -336,7 +351,7 @@ class Notice:
         return notice
 
     @classmethod
-    def from_file(cls, filepath):
+    def from_file(cls: type[NoticeType], filepath: str | os.PathLike[str]) -> NoticeType:
         """Create a Notice (or appropriate subclass) from a file."""
         with open(filepath, "rb") as f:
             payload = f.read()
@@ -345,7 +360,7 @@ class Notice:
         return notice
 
     @property
-    def event_name(self):
+    def event_name(self) -> str:
         """Get the event name string.
 
         This is a combination of "{notice.source}_{notice.event_id}",
@@ -360,7 +375,7 @@ class Notice:
         else:
             return f"{self.source}_<unknown>"
 
-    def save(self, path):
+    def save(self, path: str | os.PathLike[str]) -> str:
         """Save this notice to a file in the given directory."""
         if not os.path.exists(path):
             os.mkdir(path)
@@ -371,8 +386,8 @@ class Notice:
             f.write(self.payload)
         return out_path
 
-    def get_skymap(self, nside=128, **kwargs):
-        """Return the skymap as a `gototile.skymap.SkyMap object."""
+    def get_skymap(self, nside: int = 128, **kwargs: Any) -> SkyMap | None:
+        """Return the skymap as a `gototile.skymap.SkyMap` object, or None if unavailable."""
         if self.skymap is not None:
             # Don't do anything if the skymap has already been downloaded/created
             # This will also be true for IGWN alerts with embedded skymaps
@@ -391,6 +406,8 @@ class Notice:
                     # Maybe it's a local file?
                     skymap_file = self.skymap_url
                 self.skymap = SkyMap.from_fits(skymap_file)
+                if self.skymap.header is None:
+                    raise ValueError("Failed to create skymap from FITS file")
                 self.skymap.header["filename"] = skymap_file
                 self.skymap_file = skymap_file
             except Exception:
@@ -403,7 +420,7 @@ class Notice:
 
         # If the notice includes coordinates then create a Gaussian skymap
         # This can also be used as a fallback if the skymap download fails
-        if self.skymap is None and self.position is not None:
+        if self.skymap is None and self.position is not None and self.position_error is not None:
             self.skymap = SkyMap.from_position(
                 self.position.ra.deg,
                 self.position.dec.deg,
@@ -414,7 +431,7 @@ class Notice:
 
         return self.skymap
 
-    def get_tiles(self, grid=None, regrade_nside=128):
+    def get_tiles(self, grid: SkyGrid | None = None, regrade_nside: int = 128) -> QTable:
         """Apply the skymap for this notice to the given grid."""
         if self.grid_tiles is not None and (grid is None or self._grid == grid):
             return self.grid_tiles
@@ -448,7 +465,7 @@ class Notice:
 
         return self.grid_tiles
 
-    def select_tiles(self, grid=None):
+    def select_tiles(self, grid: SkyGrid | None = None) -> QTable:
         """Select grid tiles for this notice using the strategy limits."""
         if self.selected_tiles is not None and (grid is None or self._grid == grid):
             return self.selected_tiles
@@ -489,23 +506,25 @@ class Notice:
         return self.selected_tiles
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         return "DEFAULT"
 
     @staticmethod
-    def get_strategy_details(name="DEFAULT", time=None):  # noqa: PLR0912
+    def get_strategy_details(  # noqa: PLR0912
+        name: str = "DEFAULT", time: Time | None = None
+    ) -> dict[str, Any] | None:
         """Get details of the requested strategy."""
         name = name.upper()
         if time is None:
@@ -555,14 +574,14 @@ class Notice:
         return strategy_dict
 
     @property
-    def strategy_dict(self):
+    def strategy_dict(self) -> dict[str, Any] | None:
         """Get the observing strategy details."""
         if not hasattr(self, "_strategy_dict"):
             self._strategy_dict = self.get_strategy_details(self.strategy)
         return self._strategy_dict
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
         return msg
@@ -571,7 +590,7 @@ class Notice:
 class GWNotice(Notice):
     """A class to represent a Gravitational Wave detection notice."""
 
-    def __init__(self, payload):  # noqa: PLR0912 PLR0915
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:  # noqa: PLR0912 PLR0915
         """Initialize a GWNotice from a raw message payload."""
         super().__init__(payload)
 
@@ -581,7 +600,7 @@ class GWNotice(Notice):
 
         # Event properties
         self.event_type = "GW"
-        if hasattr(self, "top_params"):
+        if isinstance(self.message, VOEvent):
             # Classic VOEvent format
             self.type = self.top_params["AlertType"]["value"].upper()
             self.event_id = self.top_params["GraceID"]["value"]  # e.g. S190510g
@@ -677,6 +696,8 @@ class GWNotice(Notice):
             self.skymap = self._decode_skymap(self.content["event"]["skymap"])
             if "skymap_filename" in self.content["event"]:
                 # Newer IGWN alerts include the filename
+                if self.skymap.header is None:
+                    raise ValueError("Skymap has no FITS header")
                 self.skymap.header["filename"] = self.content["event"]["skymap_filename"]
             del self.content["event"]["skymap"]  # It's still stored in the payload if needed
             # Get external coincidence, if any
@@ -686,6 +707,8 @@ class GWNotice(Notice):
                 if "combined_skymap" in self.external:
                     self.skymap_original = self.skymap.copy()
                     self.skymap = self._decode_skymap(self.external["combined_skymap"])
+                    if self.skymap.header is None:
+                        raise ValueError("Combined skymap has no FITS header")
                     if "combined_skymap_filename" in self.external:
                         self.skymap.header["filename"] = self.external["combined_skymap_filename"]
                     del self.content["external_coinc"]["combined_skymap"]
@@ -694,7 +717,7 @@ class GWNotice(Notice):
                 self.external = None
 
     @staticmethod
-    def _decode_skymap(skymap_bytes):
+    def _decode_skymap(skymap_bytes: str | bytes) -> SkyMap:
         """Decode the embedded skymap data."""
         if isinstance(skymap_bytes, str):
             # IGWN JSON skymaps are base64-encoded
@@ -703,9 +726,10 @@ class GWNotice(Notice):
                 skymap_bytes = b64decode(skymap_bytes)
             except Exception as err:
                 raise ValueError("Failed to decode base64-encoded skymap") from err
-        return SkyMap.from_fits(skymap_bytes)
+        skymap = SkyMap.from_fits(skymap_bytes)
+        return skymap
 
-    def get_gracedb_files(self):
+    def get_gracedb_files(self) -> list[str]:
         """Get a list of files associated with this event in GraceDB."""
         if hasattr(self, "_gracedb_files"):
             return self._gracedb_files
@@ -715,7 +739,7 @@ class GWNotice(Notice):
         self._gracedb_files = [f for f in r.json().values()]  # JSON is a dict of {filename: url}
         return self._gracedb_files
 
-    def get_gracedb_logs(self):
+    def get_gracedb_logs(self) -> list[dict[str, Any]]:
         """Get the logs associated with this event from GraceDB."""
         if hasattr(self, "_gracedb_logs"):
             return self._gracedb_logs
@@ -726,19 +750,19 @@ class GWNotice(Notice):
         return self._gracedb_logs
 
     @property
-    def _filename(self):
+    def _filename(self) -> str:
         """Reproduce the notice filename."""
         # Note we can't include the GraceDB version number (the ',0' at the end) for IGWN alerts,
         # since that's not included in the message payload.
         if isinstance(self.message, VOEvent):
-            filename = self.message.attrib["ivorn"].split("#")[-1] + ".xml"
+            filename = self.message.ivorn.split("#")[-1] + ".xml"
         elif isinstance(self.message, JSONBlob):
             filename = f"{self.event_id}-{self.type.lower()}.json"
         elif isinstance(self.message, AvroBlob):
             filename = f"{self.event_id}-{self.type.lower()}.avro"
         return filename
 
-    def _get_matching_notice(self, notice_type):
+    def _get_matching_notice(self, notice_type: str) -> GWNotice:
         """Get the corresponding notice of the given type for this event."""
         if notice_type.lower() not in ["xml", "avro", "json"]:
             raise ValueError("Unknown notice type")
@@ -773,21 +797,21 @@ class GWNotice(Notice):
         notice_url = notice_log["file"]
         return GWNotice.from_url(notice_url)
 
-    def _get_voevent(self):
+    def _get_voevent(self) -> GWNotice:
         """Get the corresponding VOEvent notice for this IGWN notice from GraceDB."""
         if hasattr(self, "_matching_xml"):
             return self._matching_xml
         self._matching_xml = self._get_matching_notice("xml")
         return self._matching_xml
 
-    def _get_avro(self):
+    def _get_avro(self) -> GWNotice:
         """Get the corresponding Avro notice for this VOEvent notice from GraceDB."""
         if hasattr(self, "_matching_avro"):
             return self._matching_avro
         self._matching_avro = self._get_matching_notice("avro")
         return self._matching_avro
 
-    def _get_json(self):
+    def _get_json(self) -> GWNotice:
         """Get the corresponding JSON notice for this VOEvent notice from GraceDB."""
         if hasattr(self, "_matching_json"):
             return self._matching_json
@@ -795,14 +819,14 @@ class GWNotice(Notice):
         return self._matching_json
 
     @property
-    def gwskynet(self):
+    def gwskynet(self) -> dict[str, Any] | None:
         """Get the GWSkyNet details for this notice."""
         if hasattr(self, "_gwskynet"):
             return self._gwskynet
         self._gwskynet = self.get_gwskynet()
         return self._gwskynet
 
-    def get_gwskynet(self):
+    def get_gwskynet(self) -> dict[str, Any] | None:  # noqa: PLR0912
         """Download any GWSkyNet details for this notice from GraceDB.
 
         The GWSkyNet details are stored in a JSON file created after the skymap,
@@ -837,14 +861,23 @@ class GWNotice(Notice):
         # VOEvent notices always included the skymap URL, which had the filename in it.
         # For old IGWN notices we have to download the VOEvent notice to get it.
         # Thankfully, newer IGWN notices have started to include the filename.
+        skymap_name = None
         if self.skymap_url is not None:
             skymap_name = self.skymap_url.split("/")[-1]
-        elif "filename" in self.skymap.header:
+        elif (
+            self.skymap is not None
+            and self.skymap.header is not None
+            and "filename" in self.skymap.header
+        ):
             skymap_name = self.skymap.header["filename"]
         else:
             # Try getting the corresponding VOEvent notice
             voevent_notice = self._get_voevent()
-            skymap_name = voevent_notice.skymap_url.split("/")[-1]
+            if voevent_notice.skymap_url is not None:
+                skymap_name = voevent_notice.skymap_url.split("/")[-1]
+        if skymap_name is None:
+            # We can't find the skymap name, so we can't find the right file.
+            return None
 
         # Now look through the GraceDB logs for the GWSkyNet log that matches the skymap name
         # We can get the skymap and the score values (to 3dp) from the log without having to
@@ -890,7 +923,9 @@ class GWNotice(Notice):
         return gwskynet_data
 
     @classmethod
-    def from_gracedb(cls, name, which_notice="last"):  # noqa: PLR0912 PLR0915
+    def from_gracedb(  # noqa: PLR0912 PLR0915
+        cls: type[GWNotice], name: str, which_notice: int | str = "last"
+    ) -> GWNotice | GWRetractionNotice:
         """Create a GWNotice by downloading the VOEvent XML from GraceDB.
 
         Arguments:
@@ -946,9 +981,10 @@ class GWNotice(Notice):
 
         # Extract the event ID
         template = re.compile(r"([A-Z]+\d{6}[a-z]+)(.*)")
-        if not template.match(name):
+        match = template.match(name)
+        if match is None:
             raise ValueError(f"Invalid event name: {name}")
-        event_id, notice_type = template.match(name).groups()
+        event_id, notice_type = match.groups()
 
         # First we can check if the notice type matches the classic XML format, in which case
         # we can just download that exact notice from GraceDB.
@@ -1047,30 +1083,30 @@ class GWNotice(Notice):
                 raise
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):  # noqa: PLR0915
+    def get_strategy(self) -> str:  # noqa: PLR0915
         """Get the observing strategy key."""
         if self.skymap is None:
             raise ValueError("Cannot determine strategy without skymap")
 
-        def isCoincident(notice):
+        def isCoincident(notice: GWNotice) -> bool:
             """Test for if this notice is coincident with another event.
 
             We will always prioritise the notices with RAVEN external coincidence data.
             """
             return notice.external is not None
 
-        def isReal(notice, far_factor=1, skynet_cutoff=0.5):
+        def isReal(notice: GWNotice, far_factor: float = 1, skynet_cutoff: float = 0.5) -> bool:
             """Test for if this event is likely to be significant.
 
             The primary test is the False Alarm Rate (FAR), which has a different
@@ -1096,7 +1132,12 @@ class GWNotice(Notice):
                 and notice.gwskynet["score"] > skynet_cutoff
             )
 
-        def isBright(notice, prob_cutoff=0.5, ns_dist_cutoff=250, bh_dist_cutoff=250):
+        def isBright(
+            notice: GWNotice,
+            prob_cutoff: float = 0.5,
+            ns_dist_cutoff: float = 250,
+            bh_dist_cutoff: float = 250,
+        ) -> bool:
             """Test for if GOTO could likely observe a counterpart to this notice.
 
             This depends on the progenitors (for CBC events), plus distance.
@@ -1107,6 +1148,8 @@ class GWNotice(Notice):
             BH-like cases (the latter also applying to Bursts with no classification info).
 
             """
+            if notice.skymap is None or notice.skymap.header is None:
+                raise ValueError("Notice must have a skymap with a header")
             if "distmean" in notice.skymap.header:
                 # subtract one sigma from the distance, so we're at the closest edge
                 distance = notice.skymap.header["distmean"] - notice.skymap.header["diststd"]
@@ -1126,12 +1169,14 @@ class GWNotice(Notice):
                 return True
             return False
 
-        def isClose(notice, dist_cufoff=2000):
+        def isClose(notice: GWNotice, dist_cufoff: float = 2000) -> bool:
             """Test for if this notice meets the distance cutoff.
 
             Some notices don't include distance infomation, we return False for them.
 
             """
+            if notice.skymap is None or notice.skymap.header is None:
+                raise ValueError("Notice must have a skymap with a header")
             if "distmean" in notice.skymap.header:
                 # subtract one sigma from the distance, so we're at the closest edge
                 distance = notice.skymap.header["distmean"] - notice.skymap.header["diststd"]
@@ -1139,7 +1184,9 @@ class GWNotice(Notice):
                     return True
             return False
 
-        def isQuick(notice, selection_contour=0.95, tile_cutoff=120):
+        def isQuick(
+            notice: GWNotice, selection_contour: float = 0.95, tile_cutoff: int = 120
+        ) -> bool:
             """Test for if we could observe this notice quickly.
 
             This is clearly more subjective and specific to GOTO. Area (aka number of tiles)
@@ -1206,7 +1253,7 @@ class GWNotice(Notice):
             return strategy + "_WIDE"
 
     @property
-    def slack_details(self):  # noqa: PLR0912 PLR0915
+    def slack_details(self) -> str:  # noqa: PLR0912 PLR0915
         """Get details for Slack messages."""
         msg = ""
 
@@ -1225,17 +1272,18 @@ class GWNotice(Notice):
         else:
             msg += " (significant=False)\n"
         msg += f"Group: {self.group}\n"
-        if self.classification is not None:
+        classification = self.classification
+        if classification is not None:
             sorted_classification = sorted(
-                self.classification.keys(),
-                key=lambda key: self.classification[key],
+                classification.keys(),
+                key=lambda key: classification[key],
                 reverse=True,
             )
             classification_limit = 0.0005  # Only show classifications with >0.05% probability
             class_list = [
-                f"{key}:{self.classification[key]:.1%}"
+                f"{key}:{classification[key]:.1%}"
                 for key in sorted_classification
-                if self.classification[key] > classification_limit
+                if classification[key] > classification_limit
             ]
             msg += f"Classification: {', '.join(class_list)}\n"
         elif self.group == "Burst":
@@ -1253,7 +1301,7 @@ class GWNotice(Notice):
             msg += "GWSkyNet score: N/A\n"
 
         # Skymap info (only if we have downloaded the skymap)
-        if self.skymap is not None:
+        if self.skymap is not None and self.skymap.header is not None:
             if "distmean" in self.skymap.header:
                 distance = self.skymap.header["distmean"]
                 distance_error = self.skymap.header["diststd"]
@@ -1283,14 +1331,14 @@ class GWNotice(Notice):
         return msg
 
     @property
-    def short_details(self):
+    def short_details(self) -> str:
         """Get a short one-line summary to include when forwarding Slack messages."""
         msg = f"{self.group}"
         if self.properties is not None and "HasRemnant" in self.properties:
             msg += f" (HasRemnant={self.properties['HasRemnant']:.0%}), "
         else:
             msg += ", "
-        if self.skymap is not None:
+        if self.skymap is not None and self.skymap.header is not None:
             if "distmean" in self.skymap.header:
                 msg += f"{self.skymap.header['distmean']:.0f} Mpc, "
             msg += f"{self.skymap.get_contour_area(0.9):.0f} sq deg, "
@@ -1308,7 +1356,7 @@ class GWNotice(Notice):
 class GWRetractionNotice(Notice):
     """A class to represent a Gravitational Wave retraction notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:
         """Initialize a GW retraction notice."""
         super().__init__(payload)
 
@@ -1319,7 +1367,7 @@ class GWRetractionNotice(Notice):
         # Event properties
         self.event_type = "GW"
         self.type = "RETRACTION"
-        if hasattr(self, "top_params"):
+        if isinstance(self.message, VOEvent):
             # Classic VOEvent format
             self.event_id = self.top_params["GraceID"]["value"]  # e.g. S190510g
             self.gracedb_url = self.top_params["EventPage"]["value"]
@@ -1330,23 +1378,23 @@ class GWRetractionNotice(Notice):
             self.gracedb_url = self.content["urls"]["gracedb"]
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         return "RETRACTION"
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
         msg += f"GraceDB page: {self.gracedb_url}\n"
@@ -1357,7 +1405,7 @@ class GWRetractionNotice(Notice):
 class FermiNotice(Notice):
     """A class to represent a Fermi detection notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:
         """Initialize a Fermi notice."""
         super().__init__(payload)
 
@@ -1368,7 +1416,7 @@ class FermiNotice(Notice):
 
         # Event properties
         self.event_type = "GRB"
-        if hasattr(self, "top_params"):
+        if isinstance(self.message, VOEvent):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
             if packet_id == 115:  # noqa: PLR2004
@@ -1427,18 +1475,18 @@ class FermiNotice(Notice):
             raise InvalidNoticeError("Fermi notices must be VOEvents")
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         if self.skymap is None:
             # We need the skymap to know the area
@@ -1452,17 +1500,23 @@ class FermiNotice(Notice):
             return "GRB_FERMI_WIDE"
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
 
         # Classification info
         msg += f"Duration: {self.duration.capitalize()}\n"
-        msg += f"1σ probability area: {self.skymap.get_contour_area(0.68):.0f} sq deg\n"
+        if self.skymap is not None:
+            msg += f"1σ probability area: {self.skymap.get_contour_area(0.68):.0f} sq deg\n"
+        else:
+            msg += "*NO SKYMAP FOUND*\n"
 
         # Position info
-        msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
-        msg += f"Position error: {self.position_error:.3f}\n"
+        if self.position is not None:
+            msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
+            msg += f"Position error: {self.position_error:.3f}\n"
+        else:
+            msg += "*NO POSITION FOUND*\n"
 
         return msg
 
@@ -1470,7 +1524,7 @@ class FermiNotice(Notice):
 class SwiftNotice(Notice):
     """A class to represent a Swift detection notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:
         """Initialize a Swift notice."""
         super().__init__(payload)
 
@@ -1481,7 +1535,7 @@ class SwiftNotice(Notice):
 
         # Event properties
         self.event_type = "GRB"
-        if hasattr(self, "top_params"):
+        if isinstance(self.message, VOEvent):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
             if packet_id == 61:  # noqa: PLR2004
@@ -1524,29 +1578,32 @@ class SwiftNotice(Notice):
             raise InvalidNoticeError("Swift notices must be VOEvents")
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         return "GRB_SWIFT"
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
 
         # Position info
-        msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
-        msg += f"Position error: {self.position_error:.3f}\n"
+        if self.position is not None:
+            msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
+            msg += f"Position error: {self.position_error:.3f}\n"
+        else:
+            msg += "*NO POSITION FOUND*\n"
 
         return msg
 
@@ -1554,7 +1611,7 @@ class SwiftNotice(Notice):
 class GECAMNotice(Notice):
     """A class to represent a GECAM detection notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:
         """Initialize a GECAM notice."""
         super().__init__(payload)
 
@@ -1564,7 +1621,7 @@ class GECAMNotice(Notice):
 
         # Event properties
         self.event_type = "GRB"
-        if hasattr(self, "top_params"):
+        if isinstance(self.message, VOEvent):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
             if packet_id == 189:  # noqa: PLR2004
@@ -1605,29 +1662,32 @@ class GECAMNotice(Notice):
             raise InvalidNoticeError("GECAM notices must be VOEvents")
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         return "GRB_OTHER"
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
 
         # Position info
-        msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
-        msg += f"Position error: {self.position_error:.3f}\n"
+        if self.position is not None:
+            msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
+            msg += f"Position error: {self.position_error:.3f}\n"
+        else:
+            msg += "*NO POSITION FOUND*\n"
 
         return msg
 
@@ -1635,7 +1695,7 @@ class GECAMNotice(Notice):
 class EinsteinProbeNotice(Notice):
     """A class to represent a Einstein Probe detection notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:
         """Initialize a EinsteinProbe notice."""
         super().__init__(payload)
 
@@ -1674,23 +1734,23 @@ class EinsteinProbeNotice(Notice):
             raise InvalidNoticeError("EinsteinProbe notices must be VOEvents")
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         return "GRB_SWIFT"
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
 
@@ -1698,8 +1758,11 @@ class EinsteinProbeNotice(Notice):
         msg += f"SNR: {self.properties['image_snr']:.1f}\n"
 
         # Position info
-        msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
-        msg += f"Position error: {self.position_error:.3f}\n"
+        if self.position is not None:
+            msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
+            msg += f"Position error: {self.position_error:.3f}\n"
+        else:
+            msg += "*NO POSITION FOUND*\n"
 
         return msg
 
@@ -1707,7 +1770,7 @@ class EinsteinProbeNotice(Notice):
 class SVOMNotice(Notice):
     """A class to represent a SVOM detection notice."""
 
-    def __init__(self, payload):  # noqa: PLR0912
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:  # noqa: PLR0912
         """Initialize a SVOM notice."""
         super().__init__(payload)
 
@@ -1718,7 +1781,7 @@ class SVOMNotice(Notice):
 
         # Event properties
         self.event_type = "GRB"
-        if hasattr(self, "top_params"):
+        if isinstance(self.message, VOEvent):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
             if packet_id == 201:  # noqa: PLR2004
@@ -1777,18 +1840,18 @@ class SVOMNotice(Notice):
             raise InvalidNoticeError("SVOM notices must be VOEvents")
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         if self.instrument == "ECLAIRs":
             # ECLAIRs has a narrow field of view, so we use the Swift strategy
@@ -1800,7 +1863,7 @@ class SVOMNotice(Notice):
             raise ValueError(f"Unknown SVOM instrument: {self.instrument}")
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
         msg += f"Instrument: {self.instrument}\n"
@@ -1809,8 +1872,11 @@ class SVOMNotice(Notice):
         msg += f"SNR: {self.properties['SNR']:.1f}\n"
 
         # Position info
-        msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
-        msg += f"Position error: {self.position_error:.3f}\n"
+        if self.position is not None:
+            msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
+            msg += f"Position error: {self.position_error:.3f}\n"
+        else:
+            msg += "*NO POSITION FOUND*\n"
 
         return msg
 
@@ -1818,7 +1884,7 @@ class SVOMNotice(Notice):
 class IceCubeNotice(Notice):
     """A class to represent an IceCube neutrino (NU) detection notice."""
 
-    def __init__(self, payload):
+    def __init__(self, payload: AvroBlob | JSONBlob | VOEvent) -> None:
         """Initialize an IceCube notice."""
         super().__init__(payload)
 
@@ -1830,7 +1896,7 @@ class IceCubeNotice(Notice):
 
         # Event properties
         self.event_type = "NU"
-        if hasattr(self, "top_params"):
+        if isinstance(self.message, VOEvent):
             # VOEvent format, get type from the packet ID
             packet_id = int(self.top_params["Packet_Type"]["value"])
             if packet_id == 173:  # noqa: PLR2004
@@ -1873,18 +1939,18 @@ class IceCubeNotice(Notice):
             self.skymap_url = None
 
     @property
-    def strategy(self):
+    def strategy(self) -> str:
         """Get the observing strategy key."""
         if not hasattr(self, "_strategy"):
             self._strategy = self.get_strategy()
         return self._strategy
 
     @strategy.setter
-    def strategy(self, value):
+    def strategy(self, value: str) -> None:
         """Override the default observing strategy key."""
         self._strategy = value
 
-    def get_strategy(self):
+    def get_strategy(self) -> str:
         """Get the observing strategy key."""
         if self.type == "ASTROTRACK_GOLD":
             return "NU_ICECUBE_GOLD"
@@ -1897,7 +1963,7 @@ class IceCubeNotice(Notice):
             raise ValueError(msg)
 
     @property
-    def slack_details(self):
+    def slack_details(self) -> str:
         """Get details for Slack messages."""
         msg = ""
 
@@ -1906,7 +1972,10 @@ class IceCubeNotice(Notice):
         msg += f"FAR: ~1 per {1 / self.far:.1f} yrs\n"
 
         # Position info
-        msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
-        msg += f"Position error: {self.position_error:.3f}\n"
+        if self.position is not None:
+            msg += f"Position: {self.position.to_string('hmsdms')} ({self.position.to_string()})\n"
+            msg += f"Position error: {self.position_error:.3f}\n"
+        else:
+            msg += "*NO POSITION FOUND*\n"
 
         return msg

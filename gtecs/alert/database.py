@@ -1,15 +1,25 @@
 """Alert database archive functions and ORM."""
 
+from __future__ import annotations
+
 import datetime
 import os
+from collections.abc import Sequence
 from contextlib import contextmanager
+from typing import Any, Generator, List, Optional, Protocol, runtime_checkable
 
 from astropy.time import Time
 from gototile.skymap import SkyMap
 from gtecs.common.database import get_session as get_session_common
-from gtecs.obs.database.models import Base
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, LargeBinary, String, func
-from sqlalchemy.orm import backref, relationship, validates
+from gtecs.obs.database.models import (
+    Base,
+    Survey,
+    Target,
+    _NullableTimestampProperty,
+    _TimestampProperty,
+)
+from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, String, func
+from sqlalchemy.orm import Mapped, Session, backref, mapped_column, relationship
 
 from . import params
 from .notices import Notice as EventNotice
@@ -24,7 +34,43 @@ __all__ = [
 SCHEMA = "alert"
 
 
-def get_session(user=None, password=None, host=None, echo=None, pool_pre_ping=None):
+@runtime_checkable
+class _SurveyWithNotices(Protocol):
+    """A survey with the alert notice back-reference configured."""
+
+    @property
+    def notices(self) -> Sequence[Notice]:
+        """Return the notices linked to the survey."""
+        ...
+
+
+@runtime_checkable
+class _SurveyWithEvent(Protocol):
+    """A survey with the alert event back-reference configured."""
+
+    @property
+    def event(self) -> Event | None:
+        """Return the event linked to the survey, if any."""
+        ...
+
+
+@runtime_checkable
+class _TargetWithNotice(Protocol):
+    """A target with the alert notice back-reference configured."""
+
+    @property
+    def notice(self) -> Notice | None:
+        """Return the notice linked to the target, if any."""
+        ...
+
+
+def get_session(
+    user: str | None = None,
+    password: str | None = None,
+    host: str | None = None,
+    echo: bool | None = None,
+    pool_pre_ping: bool | None = None,
+) -> Session:
     """Create a database connection session.
 
     All arguments are passed to `gtecs.common.database.get_session()`,
@@ -55,7 +101,7 @@ def get_session(user=None, password=None, host=None, echo=None, pool_pre_ping=No
 
 
 @contextmanager
-def session_manager(**kwargs):
+def session_manager(**kwargs: Any) -> Generator[Session, None, None]:
     """Create a session context manager connection to the database."""
     session = get_session(**kwargs)
     try:
@@ -114,34 +160,40 @@ class Event(Base):
     __table_args__ = {"schema": SCHEMA}
 
     # Primary key
-    db_id = Column("id", Integer, primary_key=True)
+    db_id: Mapped[int] = mapped_column("id", Integer, primary_key=True)
 
     # Columns
-    name = Column(String(255), nullable=False, unique=True, index=True)
-    type = Column(String(255), nullable=False, index=True)  # noqa: A003
-    origin = Column(String(255), nullable=False)
-    time = Column(DateTime, nullable=True, default=None)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    type: Mapped[str] = mapped_column(String(255), nullable=False, index=True)  # noqa: A003
+    origin: Mapped[str] = mapped_column(String(255), nullable=False)
+    _time: Mapped[Optional[datetime.datetime]] = mapped_column(
+        "time", DateTime, nullable=True, default=None
+    )
 
     # Foreign keys
-    coincidence_id = Column(Integer, ForeignKey("alert.coincidences.id"), nullable=True)
+    coincidence_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("alert.coincidences.id"), nullable=True
+    )
 
     # Update timestamp
-    ts = Column(DateTime, nullable=False, server_default=func.now())
+    ts: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
 
     # Foreign relationships
-    notices = relationship(
+    notices: Mapped[List[Notice]] = relationship(
         "Notice",
         order_by="Notice.db_id",
         back_populates="event",
     )
-    coincidence = relationship(
+    coincidence: Mapped[Optional[Coincidence]] = relationship(
         "Coincidence",
         order_by="Coincidence.db_id",
         back_populates="events",
     )
 
     # Secondary relationships
-    surveys = relationship(
+    surveys: Mapped[List[Survey]] = relationship(
         "Survey",
         order_by="Survey.db_id",
         secondary=f"{SCHEMA}.notices",
@@ -154,7 +206,7 @@ class Event(Base):
         viewonly=True,
     )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Return a string representation of the Event."""
         strings = [
             f"db_id={self.db_id}",
@@ -165,22 +217,14 @@ class Event(Base):
         ]
         return "Event({})".format(", ".join(strings))
 
-    @validates("time")
-    def validate_times(self, key, field):
-        """Use validators to allow various types of input for times."""
-        if field is None:
-            # time is nullable
-            return None
+    @_NullableTimestampProperty
+    def time(self) -> Optional[datetime.datetime]:
+        """Return the event time."""
+        return self._time
 
-        if isinstance(field, datetime.datetime):
-            value = field.strftime("%Y-%m-%d %H:%M:%S")
-        elif isinstance(field, Time):
-            field.precision = 0  # no D.P on seconds
-            value = field.iso
-        else:
-            # just hope the string works!
-            value = str(field)
-        return value
+    @time.inplace.setter
+    def _set_time(self, value: Optional[datetime.datetime]) -> None:
+        self._time = value
 
 
 class Notice(Base):
@@ -190,8 +234,8 @@ class Notice(Base):
     ----------
     ivorn : string
         The Notice IVORN (IVOA Resource Name).
-    received : datetime.datetime
-        The time the Notice was received.
+    received : string, `astropy.time.Time` or datetime.datetime, optional
+        The time the Notice was received; defaults to the database time.
     payload : bytes
         The VOEvent payload in JSON format, stored as binary data.
 
@@ -229,28 +273,36 @@ class Notice(Base):
     __table_args__ = {"schema": SCHEMA}
 
     # Primary key
-    db_id = Column("id", Integer, primary_key=True)
+    db_id: Mapped[int] = mapped_column("id", Integer, primary_key=True)
 
     # Columns
-    ivorn = Column(String(255), nullable=False, unique=True)
-    received = Column(DateTime, nullable=False, index=True, server_default=func.now())
-    payload = Column(LargeBinary, nullable=False)
-    skymap = Column(LargeBinary, nullable=True)
+    ivorn: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    _received: Mapped[datetime.datetime] = mapped_column(
+        "received", DateTime, nullable=False, index=True, server_default=func.now()
+    )
+    payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    skymap: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
 
     # Foreign keys
-    event_id = Column(Integer, ForeignKey(f"{SCHEMA}.events.id"), nullable=True)
-    survey_id = Column(Integer, ForeignKey("obs.surveys.id"), nullable=True)
+    event_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey(f"{SCHEMA}.events.id"), nullable=True
+    )
+    survey_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("obs.surveys.id"), nullable=True
+    )
 
     # Update timestamp
-    ts = Column(DateTime, nullable=False, server_default=func.now())
+    ts: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
 
     # Foreign relationships
-    event = relationship(
+    event: Mapped[Optional[Event]] = relationship(
         "Event",
         uselist=False,
         back_populates="notices",
     )
-    survey = relationship(
+    survey: Mapped[Optional[Survey]] = relationship(
         "Survey",
         uselist=False,
         backref=backref(  # NB Use legacy backref to add corresponding relationship to Surveys
@@ -260,7 +312,7 @@ class Notice(Base):
     )
 
     # Secondary relationships
-    targets = relationship(
+    targets: Mapped[List[Target]] = relationship(
         "Target",
         order_by="Target.db_id",
         secondary="obs.surveys",
@@ -272,7 +324,7 @@ class Notice(Base):
         ),
         viewonly=True,
     )
-    coincidence = relationship(
+    coincidence: Mapped[List[Coincidence]] = relationship(
         "Coincidence",
         order_by="Coincidence.db_id",
         secondary="alert.events",
@@ -282,7 +334,7 @@ class Notice(Base):
         viewonly=True,
     )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Return a string representation of the Notice."""
         strings = [
             f"ivorn={self.ivorn}",
@@ -292,25 +344,17 @@ class Notice(Base):
         ]
         return "Notice({})".format(", ".join(strings))
 
-    @validates("received")
-    def validate_times(self, key, field):
-        """Use validators to allow various types of input for times."""
-        if field is None:
-            # time is nullable
-            return None
+    @_TimestampProperty
+    def received(self) -> datetime.datetime:
+        """Return the notice reception time."""
+        return self._received
 
-        if isinstance(field, datetime.datetime):
-            value = field.strftime("%Y-%m-%d %H:%M:%S")
-        elif isinstance(field, Time):
-            field.precision = 0  # no D.P on seconds
-            value = field.iso
-        else:
-            # just hope the string works!
-            value = str(field)
-        return value
+    @received.inplace.setter
+    def _set_received(self, value: datetime.datetime) -> None:
+        self._received = value
 
     @classmethod
-    def from_gcn(cls, notice):
+    def from_gcn(cls, notice: EventNotice) -> Notice:
         """Create a database-linked Notice entry from a transient notice message."""
         if notice.skymap is None:
             notice.get_skymap()
@@ -356,7 +400,7 @@ class Notice(Base):
         return db_notice
 
     @property
-    def gcn(self):
+    def gcn(self) -> EventNotice:
         """Create a gtecs.alert.notices.Notice class (or subclass) from this Notice."""
         notice = EventNotice.from_payload(self.payload)
         if self.skymap is not None and notice.skymap is None:
@@ -391,20 +435,22 @@ class Coincidence(Base):
     __table_args__ = {"schema": "alert"}
 
     # Primary key
-    db_id = Column("id", Integer, primary_key=True)
+    db_id: Mapped[int] = mapped_column("id", Integer, primary_key=True)
 
     # Update timestamp
-    ts = Column(DateTime, nullable=False, server_default=func.now())
+    ts: Mapped[datetime.datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
 
     # Foreign relationships
-    events = relationship(
+    events: Mapped[List[Event]] = relationship(
         "Event",
         order_by="Event.db_id",
         back_populates="coincidence",
     )
 
     # Secondary relationships
-    notices = relationship(
+    notices: Mapped[List[Notice]] = relationship(
         "Notice",
         order_by="Notice.db_id",
         secondary="alert.events",
@@ -415,7 +461,7 @@ class Coincidence(Base):
         uselist=True,
     )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Return a string representation of the Coincidence."""
         strings = [
             f"db_id={self.db_id}",

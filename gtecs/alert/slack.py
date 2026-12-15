@@ -1,6 +1,9 @@
 """Slack messaging tools."""
 
+from __future__ import annotations
+
 import os
+from typing import Any
 
 import astropy.units as u
 import ligo.skymap.plot  # noqa: F401  (for extra projections)
@@ -8,16 +11,21 @@ import matplotlib
 import numpy as np
 from astroplan import AltitudeConstraint, AtNightConstraint, Observer, is_observable
 from astropy.time import Time
+from astropy.visualization.wcsaxes import WCSAxes
 from gtecs.common.slack import send_message
 from gtecs.obs import database as obs_db
 from matplotlib import pyplot as plt
+from matplotlib.collections import PatchCollection
+from slack_sdk.web import SlackResponse
 
 from . import database as alert_db
 from . import params
-from .notices import GWNotice
+from .notices import GWNotice, Notice
 
 
-def send_slack_msg(text, channel=None, *args, **kwargs):
+def send_slack_msg(
+    text: str, channel: str | None = None, *args: Any, **kwargs: Any
+) -> SlackResponse | str | None:
     """Send a message to Slack.
 
     Parameters
@@ -33,6 +41,8 @@ def send_slack_msg(text, channel=None, *args, **kwargs):
     """
     if channel is None:
         channel = params.SLACK_DEFAULT_CHANNEL
+    if channel is None:
+        raise ValueError("No Slack channel specified and no default channel set.")
 
     if params.ENABLE_SLACK:
         # Use the common function
@@ -41,7 +51,9 @@ def send_slack_msg(text, channel=None, *args, **kwargs):
         print("Slack Message:", text)
 
 
-def send_notice_report(notice, time=None):  # noqa: PLR0912 PLR0915
+def send_notice_report(  # noqa: PLR0912 PLR0915
+    notice: Notice, time: Time | None = None
+) -> None:
     """Send a message to Slack with the notice details and skymap."""
     if time is None:
         time = Time.now()
@@ -53,8 +65,11 @@ def send_notice_report(notice, time=None):  # noqa: PLR0912 PLR0915
 
     # Add basic notice details
     msg += f"Notice type: {notice.type}\n"
-    msg += f"Notice time: {notice.time.iso}"
-    msg += f" _({(time - notice.time).to(u.hour).value:.1f}h ago)_\n"
+    if notice.time is not None:
+        msg += f"Notice time: {notice.time.iso}"
+        msg += f" _({(time - notice.time).to(u.hour).value:.1f}h ago)_\n"
+    else:
+        msg += "Notice time: _unknown_\n"
 
     if notice.role != "observation":
         msg += f"*NOTE: THIS IS A {notice.role.upper()} EVENT*\n"
@@ -127,6 +142,8 @@ def send_notice_report(notice, time=None):  # noqa: PLR0912 PLR0915
 
         plt.figure(figsize=(8, 4), dpi=120, facecolor="white", tight_layout=True)
         axes = plt.axes(projection="astro hours mollweide")
+        if not isinstance(axes, WCSAxes):
+            raise TypeError("Expected WCSAxes for the sky map projection")
         axes.grid()
 
         # Plot the skymap data and contours
@@ -166,10 +183,15 @@ def send_notice_report(notice, time=None):  # noqa: PLR0912 PLR0915
         # Add text
         axes.set_title(f"Skymap for {notice.event_type} event {notice.event_name}", y=1.06)
         axes.text(0.5, 1.03, f"{notice.ivorn}", fontsize=8, ha="center", transform=axes.transAxes)
+        event_time_str = (
+            notice.event_time.strftime("%Y-%m-%d %H:%M:%S")
+            if notice.event_time is not None
+            else "unknown"
+        )
         axes.text(
             -0.03,
             -0.1,
-            f"Detection time: {notice.event_time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Detection time: {event_time_str}",
             ha="left",
             va="bottom",
             transform=axes.transAxes,
@@ -212,19 +234,21 @@ def send_notice_report(notice, time=None):  # noqa: PLR0912 PLR0915
         and params.SLACK_WAKEUP_CHANNEL is not None
     ):
         forward_message = f"*WAKEUP ALERT: <{message_link}|New notice received>*"
-        if hasattr(notice, "short_details"):
-            forward_message += "\n"
-            forward_message += notice.short_details
+        short_details = getattr(notice, "short_details", None)
+        if short_details is not None:
+            forward_message += "\n" + short_details
         send_slack_msg(forward_message, channel=params.SLACK_WAKEUP_CHANNEL)
 
 
-def get_slack_channel(notice):
+def get_slack_channel(notice: Notice) -> str | None:
     """Get the correct slack channel for a notice."""
     if notice.strategy == "RETRACTION":
         # We want the retraction to go to the same channel as the original notice,
         # which might be the ignored channel.
         # So we need to get the previous alert from GraceDB.
         try:
+            if notice.event_id is None:
+                raise ValueError("Notice has no event ID, cannot find previous notice")
             n = int(notice.ivorn.split("-")[1])
             prev_notice = GWNotice.from_gracedb(notice.event_id, n - 1)
             prev_notice.get_skymap()
@@ -247,7 +271,9 @@ def get_slack_channel(notice):
         return params.SLACK_DEFAULT_CHANNEL
 
 
-def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
+def send_observing_report(  # noqa: PLR0911 PLR0912 PLR0915
+    notice: Notice, time: Time | None = None
+) -> SlackResponse | str | None:
     """Send a message to Slack with details of the observing details and visibility."""
     if time is None:
         time = Time.now()
@@ -336,6 +362,9 @@ def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
                 msg += "*ERROR: No survey found in database*\n"
                 return send_slack_msg(msg, channel=slack_channel)
 
+        if not isinstance(db_survey, alert_db._SurveyWithNotices):
+            raise TypeError("Survey is missing the alert notices relationship")
+
         # We have a Survey in the database, but it might be an old one
         if len(db_survey.notices) > 1 and db_survey.notices[0] != db_notice:
             # This is an old Survey created for a previous Notice
@@ -349,7 +378,9 @@ def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
 
         # Save info from the database here, so we can close the connection
         survey_name = db_survey.name
-        survey_tiles = np.array([target.grid_tile.name for target in db_survey.targets])
+        survey_tiles = [
+            target.grid_tile.name for target in db_survey.targets if target.grid_tile is not None
+        ]
 
     # Get grid and site info from the obsdb
     with obs_db.session_manager() as session:
@@ -362,7 +393,17 @@ def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
 
     # Now we want to calculate the current visibility of the survey at each site
     # We're going to have to re-apply the skymap to the grid to get the tile probabilities
+    if notice.skymap is None:
+        msg += "*ERROR: Notice has no skymap, cannot calculate visibility*\n"
+        return send_slack_msg(msg, channel=slack_channel)
     grid.apply_skymap(notice.skymap)
+    if grid.probs is None:
+        msg += "*ERROR: Failed to apply skymap to grid*\n"
+        return send_slack_msg(msg, channel=slack_channel)
+
+    if notice.strategy_dict is None:
+        msg += "*ERROR: Notice has no strategy dictionary*\n"
+        return send_slack_msg(msg, channel=slack_channel)
 
     if len(survey_tiles) == 0:
         # This might be because no tiles passed the filter
@@ -417,7 +458,7 @@ def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
         visible_tiles = set(np.array(grid.tilenames)[visible_mask])
 
         # Now find which skymap tiles are visible
-        visible_survey_tiles = {t for t in survey_tiles if t in visible_tiles}
+        visible_survey_tiles = list({t for t in survey_tiles if t in visible_tiles})
         msg += "- Tiles visible during valid period:"
         msg += f" {len(visible_survey_tiles)}/{len(survey_tiles)}\n"
 
@@ -429,6 +470,7 @@ def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
         axes = plt.subplot(11 + len(sites) * 100 + i, projection="astro hours mollweide")
 
         # Plot the tiles coloured by probability
+        max_prob = max(grid.probs)
         t = grid.plot_tiles(
             axes,
             array=grid.probs,
@@ -437,7 +479,10 @@ def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
             cmap="cylon",
             zorder=1,
         )
-        t.set_clim(vmin=0, vmax=max(grid.probs))
+        if not isinstance(t, PatchCollection):
+            # basically just needed for awkward type checking
+            raise ValueError("Expected PatchCollection from grid.plot_tiles, got {type(t)}")
+        t.set_clim(vmin=0, vmax=max_prob)
         grid.plot_tiles(axes, fc="none", ec="0.3", lw=0.1, zorder=1.2)
 
         # Add the colorbar, formatting as a percentage
@@ -447,7 +492,7 @@ def send_observing_report(notice, time=None):  # noqa: PLR0911 PLR0912 PLR0915
             fraction=0.02,
             pad=0.05,
             # label='Tile contained probability',
-            format=lambda x, _: f"{x:.1%}" if max(grid.probs) < 0.1 else f"{x:.0%}",  # noqa: PLR2004
+            format=lambda x, _, max_prob=max_prob: f"{x:.1%}" if max_prob < 0.1 else f"{x:.0%}",  # noqa: PLR2004
         )
 
         # Add contours

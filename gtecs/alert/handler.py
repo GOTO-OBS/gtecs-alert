@@ -1,5 +1,7 @@
 """Functions for handling notices."""
 
+from __future__ import annotations
+
 import logging
 
 from astropy import units as u
@@ -8,10 +10,11 @@ from gtecs.obs import database as obs_db
 
 from . import database as alert_db
 from .coincidence import find_coincident_events
+from .notices import Notice
 from .slack import send_notice_report, send_observing_report, send_slack_msg
 
 
-def already_in_database(notice):
+def already_in_database(notice: Notice) -> bool:
     """Check if the given notice already exists in the alert database."""
     with alert_db.session_manager() as session:
         query = session.query(alert_db.Notice)
@@ -22,7 +25,7 @@ def already_in_database(notice):
     return False
 
 
-def add_notice_to_database(notice, log=None):
+def add_notice_to_database(notice: Notice, log: logging.Logger | None = None) -> int:
     """Add an entry for the given Notice to the alert database.
 
     If a matching Event already exists, the Notice will be linked to it.
@@ -70,7 +73,9 @@ def add_notice_to_database(notice, log=None):
         return db_notice.db_id
 
 
-def delete_survey_targets(db_survey, time=None, log=None):
+def delete_survey_targets(
+    db_survey: obs_db.Survey, time: Time | None = None, log: logging.Logger | None = None
+) -> None:
     """Delete all Targets for the given Survey."""
     if time is None:
         time = Time.now()
@@ -90,7 +95,9 @@ def delete_survey_targets(db_survey, time=None, log=None):
         session.commit()
 
 
-def add_survey_to_database(notice, time=None, log=None):
+def add_survey_to_database(  # noqa: PLR0912
+    notice: Notice, time: Time | None = None, log: logging.Logger | None = None
+) -> int | None:
     """Add a Survey for the given Notice to the observation database.
 
     This assumes we've already added the Notice to the alert database.
@@ -114,6 +121,8 @@ def add_survey_to_database(notice, time=None, log=None):
 
         # Now find how many previous Surveys have been defined for this Event (if any)
         db_event = db_notice.event
+        if db_event is None:
+            raise ValueError("Notice is not linked to an Event in the database")
         log.debug(f"Found {len(db_event.surveys)} previous surveys for this event")
 
         requires_update = False
@@ -178,8 +187,12 @@ def add_survey_to_database(notice, time=None, log=None):
 
 
 def check_coincident_events(  # noqa: PLR0912 PLR0915
-    notice, time_window=10, skymap_contour=0.95, time=None, log=None
-):
+    notice: Notice,
+    time_window: float = 10,
+    skymap_contour: float = 0.95,
+    time: Time | None = None,
+    log: logging.Logger | None = None,
+) -> bool:
     """Check the AlertDB for any events with matching times and tile sets.
 
     Returns True if a better event was found, False if not.
@@ -216,6 +229,8 @@ def check_coincident_events(  # noqa: PLR0912 PLR0915
         # Get the event for the current notice
         db_notice = session.query(alert_db.Notice).filter_by(ivorn=notice.ivorn).one()
         db_event = db_notice.event
+        if db_event is None:
+            raise ValueError("Notice is not linked to an Event in the database")
 
         found_better = False
         for matched_event_id, time_diff, skymap_overlap, tile_overlap in coincident_events:
@@ -224,20 +239,21 @@ def check_coincident_events(  # noqa: PLR0912 PLR0915
             log.info(f"Coincident event: {matched_event.name}")
 
             # Create a Coincidence group for this Event, or add it to an existing one
-            if matched_event.coincidence is None and db_event.coincidence is None:
-                # Create a new Coincidence group
-                db_coincidence = alert_db.Coincidence()
-                session.add(db_coincidence)
-                session.commit()
-                # Link this old event and the new one to the new Coincidence group
-                matched_event.coincidence = db_coincidence
-                db_event.coincidence = db_coincidence
-                log.debug(f"Creating new Coincidence group {db_coincidence.db_id}")
-            elif db_event.coincidence is None:
-                # The matched Event is already part of a Coincidence group,
-                # so we just need to add our new event to it
-                db_event.coincidence = matched_event.coincidence
-                log.debug(f"Extending Coincidence group {matched_event.coincidence.db_id}")
+            if db_event.coincidence is None:
+                if matched_event.coincidence is not None:
+                    # The matched Event is already part of a Coincidence group,
+                    # so we just need to add our new event to it
+                    db_event.coincidence = matched_event.coincidence
+                    log.debug(f"Extending Coincidence group {matched_event.coincidence.db_id}")
+                else:
+                    # Neither events are in a group, so create a new one
+                    db_coincidence = alert_db.Coincidence()
+                    session.add(db_coincidence)
+                    session.commit()
+                    # Link this old event and the new one to the new Coincidence group
+                    matched_event.coincidence = db_coincidence
+                    db_event.coincidence = db_coincidence
+                    log.debug(f"Creating new Coincidence group {db_coincidence.db_id}")
             # Somehow our new Event is already in a Coincidence group.
             # This could happen if we're looping through matched events, and we've just
             # added or created a new group.
@@ -273,7 +289,7 @@ def check_coincident_events(  # noqa: PLR0912 PLR0915
                 # So we need to query for them and change their group too.
                 query = session.query(alert_db.Event)
                 query = query.filter(alert_db.Event.coincidence == matched_event.coincidence)
-                query = query.filter(alert_db.Event != matched_event)
+                query = query.filter(alert_db.Event.db_id != matched_event.db_id)
                 grouped_events = query.all()
                 # Now replace the groups for these events
                 log.debug(f"Backfilling Coincidence group {db_event.coincidence.db_id}")
@@ -305,6 +321,10 @@ def check_coincident_events(  # noqa: PLR0912 PLR0915
             # case where a smaller skymap had more tiles added to the ObsDB.
             # Easiest is just to go with the skymap area for which event better localised and
             # therefore closer to the "real" position.
+            if notice.skymap is None or matched_notice.skymap is None:
+                # This should never happen, but just in case we'll skip it
+                log.warning("One of the notices has no skymap, skipping")
+                continue
             old_area = matched_notice.skymap.get_contour_area(skymap_contour)
             new_area = notice.skymap.get_contour_area(skymap_contour)
             log.debug(f"Old skymap area: {old_area:.2f} deg2")
@@ -325,7 +345,9 @@ def check_coincident_events(  # noqa: PLR0912 PLR0915
         return found_better
 
 
-def add_targets_to_database(notice, time=None, log=None):
+def add_targets_to_database(
+    notice: Notice, time: Time | None = None, log: logging.Logger | None = None
+) -> list[int]:
     """Add Targets for the given notice to the observation database.
 
     This assumes we've already added the Notice to the alert database,
@@ -337,6 +359,11 @@ def add_targets_to_database(notice, time=None, log=None):
     if log is None:
         log = logging.getLogger("database")
         log.setLevel(level=logging.DEBUG)
+
+    if notice.strategy in ["IGNORE", " RETRACTION"] or notice.strategy_dict is None:
+        # Nothing to add
+        log.info(f"Notice strategy is {notice.strategy}, so no new targets will be added")
+        return []
 
     # We should have already selected the tiles for this notice
     selected_tiles = notice.select_tiles()
@@ -443,8 +470,12 @@ def add_targets_to_database(notice, time=None, log=None):
 
 
 def handle_notice(  # noqa: PLR0912 PLR0915
-    notice, coincident_time_window=10, send_messages=False, log=None, time=None
-):
+    notice: Notice,
+    coincident_time_window: float = 10,
+    send_messages: bool = False,
+    log: logging.Logger | None = None,
+    time: Time | None = None,
+) -> None:
     """Handle a new transient notice.
 
     Parameters

@@ -1,12 +1,20 @@
 """Functions for detecting coincident events."""
 
+from __future__ import annotations
+
+from typing import Literal, overload
+
 import numpy as np
 from astropy import units as u
+from gototile.skymap import SkyMap
 
 from . import database as alert_db
+from .notices import Notice
 
 
-def get_skymap_overlap(skymap1, skymap2, contour=0.95, regrade_nside=128):
+def get_skymap_overlap(
+    skymap1: SkyMap, skymap2: SkyMap, contour: float = 0.95, regrade_nside: int = 128
+) -> float:
     """Get the overlap fraction between two skymaps at a given contour level.
 
     TODO: This could be a method on the gototile.SkyMap class
@@ -33,7 +41,7 @@ def get_skymap_overlap(skymap1, skymap2, contour=0.95, regrade_nside=128):
     return len(intersection) / min(len(contour_ipix1), len(contour_ipix2))
 
 
-def get_tile_overlap(notice1, notice2):
+def get_tile_overlap(notice1: Notice, notice2: Notice) -> float:
     """Get the overlap fraction between two notice tilesets.
 
     Returns the fraction of the smaller set that overlaps with the larger one.
@@ -51,9 +59,54 @@ def get_tile_overlap(notice1, notice2):
     return len(intersection) / min(len(tile_set1), len(tile_set2))
 
 
+@overload
 def find_coincident_events(
-    notice, time_window=10, skymap_contour=0.95, type_limit=True, return_parameters=False
-):
+    notice: Notice,
+    time_window: float = 10,
+    skymap_contour: float = 0.95,
+    type_limit: bool = True,
+    return_parameters: Literal[False] = False,
+) -> list[int]: ...
+
+
+@overload
+def find_coincident_events(
+    notice: Notice,
+    time_window: float = 10,
+    skymap_contour: float = 0.95,
+    type_limit: bool = True,
+    *,
+    return_parameters: Literal[True],
+) -> list[tuple[int, float, float, float]]: ...
+
+
+@overload
+def find_coincident_events(
+    notice: Notice,
+    time_window: float,
+    skymap_contour: float,
+    type_limit: bool,
+    return_parameters: Literal[True],
+) -> list[tuple[int, float, float, float]]: ...
+
+
+@overload
+def find_coincident_events(
+    notice: Notice,
+    time_window: float = 10,
+    skymap_contour: float = 0.95,
+    type_limit: bool = True,
+    return_parameters: bool = False,
+) -> list[int] | list[tuple[int, float, float, float]]: ...
+
+
+def find_coincident_events(
+    notice: Notice,
+    time_window: float = 10,
+    skymap_contour: float = 0.95,
+    type_limit: bool = True,
+    return_parameters: bool = False,
+) -> list[int] | list[tuple[int, float, float, float]]:
     """Check the AlertDB for any other events with matching times and positions.
 
     Parameters
@@ -88,6 +141,11 @@ def find_coincident_events(
         If no matches are found, an empty list is returned.
 
     """
+    if notice.skymap is None:
+        raise ValueError("Notice must have a skymap to check for coincidences.")
+    if notice.event_time is None:
+        raise ValueError("Notice must have an event time to check for coincidences.")
+
     with alert_db.session_manager() as session:
         # Get any Events from the database that have a matching event time
         start_time = notice.event_time - time_window * u.second
@@ -108,13 +166,14 @@ def find_coincident_events(
         # We found some, but we want to check if any of them overlap with this notice's skymap
         # We want to check both the notice skymaps and the selected tiles,
         # as either overlapping should trigger a match.
-        matched_event_ids = []
+        matched_event_ids: list[int] = []
+        matched_event_parameters: list[tuple[int, float, float, float]] = []
         for matched_event in matched_events:
             # We only care about the most recent notice for each event,
             # any previous tiles should have already been deleted.
             # Sort just to be sure.
-            matched_notices = sorted(matched_event.notices, key=lambda n: n.received)
-            matched_notice = matched_notices[-1].gcn
+            matched_db_notices = sorted(matched_event.notices, key=lambda n: n.received)
+            matched_notice = matched_db_notices[-1].gcn
 
             # For GW events it's possible the most recent notice was a retraction.
             # In which case we'll ignore this event for coincidence checking.
@@ -122,6 +181,9 @@ def find_coincident_events(
                 continue
 
             # Check if either of the notice skymaps or tilesets overlap
+            if matched_notice.skymap is None:
+                # This should never happen, but just in case we'll skip it
+                continue
             skymap_overlap = get_skymap_overlap(
                 notice.skymap, matched_notice.skymap, contour=skymap_contour
             )
@@ -134,9 +196,9 @@ def find_coincident_events(
             if return_parameters:
                 time_diff = (notice.event_time - matched_notice.event_time).to(u.second).value
                 params = (matched_event.db_id, time_diff, skymap_overlap, tile_overlap)
-                matched_event_ids.append(params)
+                matched_event_parameters.append(params)
             else:
                 # Just append the event ID
                 matched_event_ids.append(matched_event.db_id)
 
-    return matched_event_ids
+    return matched_event_parameters if return_parameters else matched_event_ids

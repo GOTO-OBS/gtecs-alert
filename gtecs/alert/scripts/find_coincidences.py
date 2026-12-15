@@ -5,12 +5,12 @@ from gtecs.alert import notices
 from gtecs.alert.coincidence import find_coincident_events
 
 
-def run(time_window=10, skymap_contour=0.95):
+def run(time_window: float = 10, skymap_contour: float = 0.95) -> None:
     """Run the coincidence search."""
     with db.session_manager() as session:
         # Get all GRB events from the database
         db_events = session.query(db.Event).filter(db.Event.type == "GRB").all()
-        db_events.sort(key=lambda x: x.time)
+        db_events.sort(key=lambda x: x.time if x.time is not None else 0)
         print("Found", len(db_events), "GRB events")
 
         # Loop through all events and find coincidences
@@ -87,6 +87,6 @@ def run(time_window=10, skymap_contour=0.95):
                 print(f"  - {event.name:<30} (db_id={event.db_id:>4}), {event.time}")
 
 
-def main():
+def main() -> None:
     """Run the script."""
     run()
