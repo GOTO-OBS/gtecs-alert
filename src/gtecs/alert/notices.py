@@ -704,7 +704,10 @@ class GWNotice(Notice):
             if self.content["external_coinc"] is not None:
                 self.external = self.content["external_coinc"].copy()
                 # Override the original skymap with the combined skymap
-                if "combined_skymap" in self.external:
+                if (
+                    "combined_skymap" in self.external
+                    and self.external["combined_skymap"] is not None
+                ):
                     self.skymap_original = self.skymap.copy()
                     self.skymap = self._decode_skymap(self.external["combined_skymap"])
                     if self.skymap.header is None:
